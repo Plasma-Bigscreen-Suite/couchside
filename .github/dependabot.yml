@@ -8,6 +8,10 @@ updates:
     schedule:
       interval: daily
     open-pull-requests-limit: 5
+    ignore:
+      # Sendspin pins it (`aiosendspin~=X.Y.Z`); bumped alone it can't install (#14, #15).
+      # It moves when a Sendspin update re-resolves the lock.
+      - dependency-name: aiosendspin
   - package-ecosystem: github-actions
     directory: /
     schedule:
