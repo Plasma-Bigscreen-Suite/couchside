@@ -1,13 +1,13 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Controls as QQC2
 
 // Shown while the Sendspin daemon waits for its pairing code to be entered in Music Assistant.
 Rectangle {
     id: overlay
     property real u: 1
     anchors.fill: parent
-    color: "#e6000000"
+    color: "#f007070b"
     // While shown it holds focus and swallows keys, so nothing hidden behind it reacts.
     // Back and media keys are window Shortcuts and still work.
     focus: visible
@@ -16,37 +16,35 @@ Rectangle {
     ColumnLayout {
         anchors.centerIn: parent
         spacing: 32 * overlay.u
-        QQC2.Label {
+        Text {
             textFormat: Text.PlainText
             Layout.alignment: Qt.AlignHCenter
             text: "Pair this TV with Music Assistant"
-            color: "#ffffff"
+            color: Theme.text
             font.pixelSize: 48 * overlay.u
-            font.weight: Font.Bold
+            font.weight: Font.ExtraBold
         }
-        QQC2.Label {
+        Text {
             textFormat: Text.PlainText
             Layout.alignment: Qt.AlignHCenter
             text: "Enter this code in Music Assistant"
-            color: "#ffffff"
-            opacity: 0.8
+            color: Theme.textDim
             font.pixelSize: 34 * overlay.u
         }
-        QQC2.Label {
+        Text {
             textFormat: Text.PlainText
             Layout.alignment: Qt.AlignHCenter
             text: app.pairingCode
-            color: "#ffffff"
+            color: Theme.a1
             font.pixelSize: 180 * overlay.u
             font.weight: Font.Black
             font.letterSpacing: 12 * overlay.u
         }
-        QQC2.Label {
+        Text {
             textFormat: Text.PlainText
             Layout.alignment: Qt.AlignHCenter
             text: "Press Back to hide"
-            color: "#ffffff"
-            opacity: 0.6
+            color: Theme.textFaint
             font.pixelSize: 28 * overlay.u
         }
     }

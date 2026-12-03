@@ -39,8 +39,34 @@ jobs:
             echo "build=true" >> "$GITHUB_OUTPUT"
           fi
 
-  build:
+  # Nothing is published unless every test passes (pushes to main include Dependabot's
+  # auto-merges and the daily run; the same tests as CI).
+  tests:
     needs: gate
+    if: needs.gate.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Qt runtime libraries (offscreen QML tests)
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
+      - name: Install
+        run: python -m pip install -e '.[test]'
+      - name: Lint (Python, QML, shell)
+        run: |
+          python -m pip install ruff==0.17.5
+          ruff check src tests flatpak scripts
+          python scripts/lint-qml.py
+          shellcheck scripts/*.sh
+      - name: All tests
+        run: python -m pytest -q
+        env: { COUCHSIDE_NO_SKIPS: "1" }
+
+  build:
+    needs: [gate, tests]
     if: needs.gate.outputs.build == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -83,6 +109,24 @@ jobs:
             echo "debug info in the app"; exit 1
           fi
           test -s repo/summary.sig
+      - name: Single-file bundle
+        # One download instead of thousands of repo objects (GitHub Pages rate-limits
+        # those, e.g. for CI runners). It carries the signing key and the repo URL, so a
+        # TV installed from it still updates from the signed repo.
+        run: |
+          gpg --export "$KEY_ID" > couchside.gpg
+          flatpak build-bundle --gpg-sign="$KEY_ID" --gpg-keys=couchside.gpg --repo-url="$REPO_URL" \
+            --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+            repo Couchside-x86_64.flatpak "$APP_ID" master
+          test -s Couchside-x86_64.flatpak
+          sha256sum Couchside-x86_64.flatpak > Couchside-x86_64.flatpak.sha256
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bundle
+          path: |
+            Couchside-x86_64.flatpak
+            Couchside-x86_64.flatpak.sha256
+          retention-days: 7
       - name: Site (repo, .flatpakrepo, .flatpakref)
         run: |
           GPGKEY=$(gpg --export "$KEY_ID" | base64 -w0)
@@ -117,6 +161,27 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: site
+
+  # The bundle on a rolling "latest" release: github.com/shreyasajj/couchside/releases/latest
+  bundle:
+    needs: [build, deploy]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: bundle
+      - name: Replace the rolling release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version=$(curl -fsSL https://shreyasajj.github.io/couchside/latest.json | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
+          gh release delete latest-build --cleanup-tag --yes 2>/dev/null || true
+          gh release create latest-build Couchside-x86_64.flatpak Couchside-x86_64.flatpak.sha256 \
+            --target "${{ github.sha }}" --latest --title "Couchside $version" \
+            --notes "Latest build of main ($version). Install: flatpak install --user --bundle Couchside-x86_64.flatpak — it then updates from the signed repo like a TV installed from couchside.flatpakref."
 
   deploy:
     needs: build

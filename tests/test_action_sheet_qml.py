@@ -6,8 +6,8 @@ from pathlib import Path
 import pytest
 
 pytest.importorskip("PySide6.QtQuick")
-from PySide6.QtCore import QCoreApplication, QUrl  # noqa: E402
-from PySide6.QtQuick import QQuickView  # noqa: E402
+from PySide6.QtCore import QCoreApplication, QUrl
+from PySide6.QtQuick import QQuickView
 
 QML_DIR = Path(__file__).parents[1] / "src/couchside/ui/qml"
 HARNESS = Path(__file__).parent / "qml/SheetHarness.qml"
@@ -39,7 +39,7 @@ def harness(qt_app):
 
 
 def call(obj, name, *args):
-    from PySide6.QtCore import QMetaObject, Q_ARG, Q_RETURN_ARG  # noqa: F401
+    from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, QMetaObject  # noqa: F401
     return QMetaObject.invokeMethod(obj, name)
 
 
@@ -72,7 +72,7 @@ def test_no_focus_lost_when_opener_alive(harness):
 
 def test_ok_right_after_open_is_ignored(harness):
     # A double press on the opener must not run the sheet's first action.
-    from PySide6.QtCore import QMetaObject, Q_ARG
+    from PySide6.QtCore import Q_ARG, QMetaObject
     call(harness, "makeOpener")
     call(harness, "openSheet")
     QMetaObject.invokeMethod(sheet(harness), "run", Q_ARG("QVariant", 0))
@@ -85,3 +85,26 @@ def test_ok_right_after_open_is_ignored(harness):
     ran = harness.property("ran")
     ran = ran.toVariant() if hasattr(ran, "toVariant") else ran
     assert list(ran) == ["first"]
+
+
+def test_a_picker_opens_on_the_ticked_choice_and_shows_section_headings(harness):
+    from PySide6.QtCore import Q_ARG, QMetaObject
+    call(harness, "makeOpener")
+    call(harness, "openPicker")
+    pump(0.4)
+    s = sheet(harness)
+    assert s.property("currentIndex") == 2            # the ticked one
+    def items(item):   # list delegates are visual children only, not QObject children
+        for c in item.childItems():
+            yield c
+            yield from items(c)
+    shown = [i for i in items(s) if i.isVisible()]
+    headings = [h for h in shown if h.objectName() == "sectionHeading"]
+    assert sorted(h.property("text") for h in headings) == ["Direct", "Outputs"]
+    ticks = [t for t in shown if t.objectName() == "tick"]
+    assert len(ticks) == 1
+    QMetaObject.invokeMethod(s, "run", Q_ARG("QVariant", 2))
+    pump()
+    ran = harness.property("ran")
+    ran = ran.toVariant() if hasattr(ran, "toVariant") else ran
+    assert list(ran) == ["b"]

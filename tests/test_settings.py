@@ -18,6 +18,7 @@ def test_defaults_when_missing(tmp_path):
     assert s.player_name == "Living Room TV"
     assert s.qr_caption == "Scan to add songs"
     assert s.guest_public_url is None
+    assert s.guest_port == 8780          # not Bigscreen Bridge's 8765
     assert s.autostart_requested is False
     assert s.sendspin_port == 8937
 
@@ -134,6 +135,7 @@ def test_lyrics_language_settings_round_trip(tmp_path):
 
 def test_secret_file_is_private(tmp_path, monkeypatch):
     import stat
+
     from couchside.core.settings import load_secret, save_secret
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     assert load_secret("deepl_key") is None
@@ -141,3 +143,18 @@ def test_secret_file_is_private(tmp_path, monkeypatch):
     assert load_secret("deepl_key") == "abc:fx"
     mode = (tmp_path / "couchside" / "deepl_key").stat().st_mode
     assert stat.S_IMODE(mode) == 0o600
+
+
+def test_visualizer_and_look_settings(tmp_path):
+    from couchside.core.settings import AppSettings, load_settings
+    s = AppSettings()
+    assert (s.visualizer_source, s.visualizer_intensity, s.visualizer_mode, s.accent) == (
+        None, 1.0, "radial", "teal-pink")
+    p = tmp_path / "settings.json"
+    p.write_text('{"visualizer_intensity": 2}')
+    got = load_settings(p).visualizer_intensity
+    assert got == 2.0 and isinstance(got, float)
+    p.write_text('{"visualizer_intensity": "x", "visualizer_mode": 3}')
+    assert load_settings(p).visualizer_intensity == 1.0 and load_settings(p).visualizer_mode == "radial"
+    p.write_text('{"visualizer_intensity": true}')
+    assert load_settings(p).visualizer_intensity == 1.0
