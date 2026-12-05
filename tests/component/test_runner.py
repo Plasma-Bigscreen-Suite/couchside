@@ -1,6 +1,8 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 from couchside.core.settings import AppSettings
 from couchside.sendspin.runner import acquire_lock, build_daemon_argv, prepare_log, supervise
 
@@ -275,3 +277,181 @@ def test_supervisor_running_follows_the_lock(tmp_path):
     finally:
         held.close()
     assert supervisor_running(lock) is False
+
+
+# --- signals, stubborn daemons and the entry point ---------------------------------------
+
+def test_state_files_live_in_the_state_directory(tmp_path, monkeypatch):
+    from couchside.sendspin import runner
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    state = tmp_path / "couchside"
+    assert runner.control_path() == state / "sendspin.control"
+    assert runner.lock_path() == state / "sendspin.lock"
+    assert runner.status_path() == state / "sendspin.status"
+    assert runner.log_path() == state / "sendspin.log"
+    runner.request_exit()                               # the default: the control file
+    assert (state / "sendspin.control").read_text() == "exit"
+
+
+def test_a_status_that_cannot_be_written_is_only_a_warning(tmp_path, caplog):
+    from couchside.sendspin.runner import read_status, write_status
+    blocker = tmp_path / "file"
+    blocker.write_text("not a directory")
+    write_status(blocker / "sendspin.status", "running")
+    assert "can't write the Sendspin status" in caplog.text
+    assert read_status(blocker / "sendspin.status") is None
+
+
+def test_the_daemon_asks_to_die_with_its_supervisor(monkeypatch):
+    import ctypes
+    import signal
+
+    from couchside.sendspin import runner
+    asked = []
+
+    class Libc:
+        def prctl(self, option, value):
+            asked.append((option, value))
+    monkeypatch.setattr(ctypes, "CDLL", lambda name, use_errno=False: Libc())
+    runner._die_with_parent()
+    assert asked == [(1, signal.SIGTERM)]               # PR_SET_PDEATHSIG
+
+    def no_libc(name, use_errno=False):
+        raise OSError("no libc here")
+    monkeypatch.setattr(ctypes, "CDLL", no_libc)
+    assert runner._die_with_parent() is None            # best effort: never stops the daemon starting
+
+
+def test_sigterm_is_passed_on_to_the_running_daemon(tmp_path):
+    import os
+    import signal
+    import threading
+    import time
+    seen = tmp_path / "seen"
+
+    def term_once_running():
+        deadline = time.monotonic() + 10
+        while not seen.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        os.kill(os.getpid(), signal.SIGTERM)
+    t = threading.Thread(target=term_once_running)
+    t.start()
+    started = time.monotonic()
+    states = []
+    rc = supervise([sys.executable, "-c", SLEEPER, str(seen), "a"], tmp_path / "out.log",
+                   restart_delay=0, on_state=lambda state, code: states.append((state, code)))
+    t.join()
+    assert rc == 0 and time.monotonic() - started < 10   # the daemon's 30 s sleep was cut short
+    assert seen.read_text() == "a," and states == [("running", None)]
+
+
+def test_a_signal_while_the_daemon_starts_stops_it_at_once(tmp_path):
+    import os
+    import signal
+    import time
+    seen = tmp_path / "seen"
+
+    def on_state(state, code):
+        os.kill(os.getpid(), signal.SIGTERM)             # lands before the daemon is waited for
+    started = time.monotonic()
+    rc = supervise([sys.executable, "-c", SLEEPER, str(seen), "a"], tmp_path / "out.log",
+                   restart_delay=0, on_state=on_state)
+    assert rc == 0 and time.monotonic() - started < 10
+
+
+STUBBORN = ("import pathlib,signal,sys,time;signal.signal(signal.SIGTERM, signal.SIG_IGN);"
+            "pathlib.Path(sys.argv[1]).write_text(sys.argv[2]);time.sleep(30)")
+
+
+def test_a_daemon_that_ignores_sigterm_is_killed(tmp_path):
+    import threading
+    import time
+    seen, control = tmp_path / "seen", tmp_path / "control"
+
+    def ask_once_running():
+        deadline = time.monotonic() + 10
+        while not seen.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        request_exit(control)
+    t = threading.Thread(target=ask_once_running)
+    t.start()
+    started = time.monotonic()
+    rc = supervise([sys.executable, "-c", STUBBORN, str(seen), "up"], tmp_path / "out.log",
+                   restart_delay=0, poll=0.1, control_file=control, stop_timeout=0.3)
+    t.join()
+    assert rc == 0 and seen.read_text() == "up"
+    assert time.monotonic() - started < 10
+
+
+def test_a_run_that_lasted_resets_the_restart_delay(tmp_path):
+    delays = []
+    supervise([sys.executable, "-c", FAIL_N_TIMES, str(tmp_path / "c"), "3"], tmp_path / "out.log",
+              restart_delay=1.0, sleep=delays.append, healthy_after=0.0)
+    assert delays == [1.0, 1.0, 1.0]                     # no doubling: each run counted as healthy
+
+
+def test_unreadable_settings_during_the_restart_delay_keep_the_command(tmp_path):
+    calls = {"n": 0}
+    command = [sys.executable, "-c", FAIL_N_TIMES, str(tmp_path / "c"), "1"]
+
+    def argv():
+        calls["n"] += 1
+        if calls["n"] == 2:                              # asked again while waiting to restart
+            raise ValueError("corrupt settings")
+        return command
+    assert supervise(argv, tmp_path / "out.log", restart_delay=0.01, sleep=lambda s: None) == 0
+    assert (tmp_path / "c").read_text() == "2" and calls["n"] >= 2
+
+
+def test_main_runs_the_daemon_and_reports_its_state(tmp_path, monkeypatch):
+    from couchside.sendspin import runner
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    marker = tmp_path / "argv"
+    # a stand-in for Sendspin's entry point: records its arguments, then ends cleanly
+    entry = f"import sys, pathlib; pathlib.Path({str(marker)!r}).write_text(' '.join(sys.argv[1:]))"
+    monkeypatch.setattr(runner, "DAEMON_ENTRY", entry)
+    states = []
+    real_write = runner.write_status
+
+    def spy(path, state, *a, **k):
+        states.append(state)
+        real_write(path, state, *a, **k)
+    monkeypatch.setattr(runner, "write_status", spy)
+    assert runner.main() == 0
+    args = marker.read_text().split()
+    assert args[:3] == ["daemon", "--settings-dir", str(tmp_path / "config/sendspin")]
+    assert "--name" in args and (tmp_path / "config/sendspin").is_dir()
+    assert states == ["running", "stopped"]
+    status = runner.read_status()
+    assert status["state"] == "stopped" and status["build"] == runner.build_id() and status["pid"]
+    assert not runner.supervisor_running()               # the lock is released
+
+
+def test_main_leaves_a_running_supervisor_alone(tmp_path, monkeypatch):
+    from couchside.sendspin import runner
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    held = acquire_lock(runner.lock_path())
+    try:
+        monkeypatch.setattr(runner, "supervise", lambda *a, **k: pytest.fail("started a second daemon"))
+        assert runner.main() == 0
+        assert runner.read_status() is None              # and didn't touch the other one's status
+    finally:
+        held.close()
+
+
+def test_the_module_runs_as_the_couchside_sendspin_command(tmp_path):
+    import os
+    import subprocess
+
+    from couchside.sendspin import runner
+    env = {**os.environ, "XDG_STATE_HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "config")}
+    lock = tmp_path / "couchside" / "sendspin.lock"
+    held = acquire_lock(lock)                               # a supervisor is already running
+    try:
+        done = subprocess.run([sys.executable, "-m", "couchside.sendspin.runner"], check=False, env=env,
+                              capture_output=True, text=True, timeout=60)
+    finally:
+        held.close()
+    assert done.returncode == 0, done.stderr
+    assert runner.read_status(tmp_path / "couchside" / "sendspin.status") is None   # left alone
