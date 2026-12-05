@@ -129,3 +129,12 @@ def test_one_dependabot_entry_owns_the_bundled_packages():
     text = (ROOT / ".github/dependabot.yml").read_text()
     pip_dirs = re.findall(r"package-ecosystem: pip\s*\n\s*directory: (\S+)", text)
     assert pip_dirs == ["/flatpak"]  # a root entry picked up flatpak/ too: duplicate PRs
+
+
+def test_the_build_check_is_stamped_like_a_release():
+    """The stamp and the feed address are exercised on every pull request, not first on main."""
+    wf = (ROOT / ".github/workflows/ci.yml").read_text()
+    check = wf.split("\n  flatpak:\n")[1].split("\n  report:\n")[0]
+    assert 'stamp-release.py 0.0.0 "$GITHUB_SHA" "$(date -u +%F)" "$SITE_URL/latest.json"' in check
+    assert check.index("stamp-release.py") < check.index("flatpak-builder --user")   # before the build
+    assert "build_info()" in check and '"$SITE_URL/latest.json"' in check

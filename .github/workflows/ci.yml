@@ -72,13 +72,17 @@ jobs:
           flatpak install --user -y --noninteractive flathub org.kde.Sdk//6.11
       - name: Python dependencies (pinned files for the offline build)
         run: flatpak run --share=network --filesystem="$PWD" --command=python3 org.kde.Sdk//6.11 flatpak/gen-python-deps.py
+      # The same stamp the release build gets, with a version nothing is published under.
+      - name: Stamp a version
+        run: python3 flatpak/stamp-release.py 0.0.0 "$GITHUB_SHA" "$(date -u +%F)" "$SITE_URL/latest.json"
       - name: Build the Flatpak
         run: |
           flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse \
             --force-clean --repo=repo build-dir "flatpak/$APP_ID.yml"
-      - name: Check the app imports inside the sandbox
+      - name: Check the app imports inside the sandbox and carries the stamp
         run: |
           flatpak build build-dir python3 -c "import couchside.ui.app, couchside.sendspin.runner, sendspin.cli, music_assistant_client; print('imports ok')"
+          flatpak build build-dir python3 -c "import sys; from couchside.core.updates import build_info; info = build_info(); print(info); assert info['version'] == '0.0.0' and info['feed'] == sys.argv[1], info" "$SITE_URL/latest.json"
 
   report:
     needs: [ci, flatpak]
