@@ -15,6 +15,8 @@ def tree(tmp_path):
     (tmp_path / "flatpak").mkdir()
     (tmp_path / "src/couchside").mkdir(parents=True)
     shutil.copy(stamp_release.METAINFO, tmp_path / "flatpak" / stamp_release.METAINFO.name)
+    shutil.copy(ROOT / "pyproject.toml", tmp_path / "pyproject.toml")
+    shutil.copy(ROOT / "src/couchside/__init__.py", tmp_path / "src/couchside/__init__.py")
     return tmp_path
 
 
@@ -148,3 +150,20 @@ def test_the_published_site_is_checked_after_the_deploy():
     assert '"${REPO_URL}summary.sig"' in deploy
     build = wf.split("\n  build:\n")[1].split("\n  publish:\n")[0]
     assert "retention-days: 7" in build.split("upload-pages-artifact@")[1]
+
+
+def test_stamp_sets_the_package_version_too(tmp_path):
+    root = tree(tmp_path)
+    stamp_release.stamp("0.10.3", "abcdef1234567890", "2026-12-05", root=root)
+    assert '\nversion = "0.10.3"\n' in (root / "pyproject.toml").read_text()
+    assert '__version__ = "0.10.3"\n' in (root / "src/couchside/__init__.py").read_text()
+    assert 'version = "0.1.0"' not in (root / "pyproject.toml").read_text()
+
+
+@pytest.mark.parametrize("name", ["pyproject.toml", "src/couchside/__init__.py"])
+def test_stamp_refuses_a_tree_without_a_version_line(tmp_path, name):
+    root = tree(tmp_path)
+    (root / name).write_text("# nothing to stamp\n")
+    with pytest.raises(SystemExit):
+        stamp_release.stamp("0.10.3", "abcdef1234567890", "2026-12-05", root=root)
+    assert not (root / "src/couchside/build_info.json").exists()      # nothing half-stamped
