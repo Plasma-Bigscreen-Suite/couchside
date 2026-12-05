@@ -42,3 +42,8 @@ def test_romanize_inherent_vowels():
     assert romanize("ਬੋਤਲੇ") == "botle"          # mid-word: no extra vowel
     assert romanize("ਕੰਮ") == "kamm"
     assert romanize("रंग") == "rang"
+
+
+def test_text_without_words_is_not_english():
+    assert not is_english(lines("1 2 3", "♪ ♪ ♪", "..."))
+    assert not is_english([])

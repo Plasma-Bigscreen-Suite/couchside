@@ -297,3 +297,27 @@ async def test_http_client_post_json(monkeypatch):
     c = lyr.HttpClient()
     assert await c.post_json("u", {"a": 1}, headers={"H": "v"}) == (200, {"ok": 1})
     assert sent == [("u", {"a": 1}, {"H": "v"})]
+
+
+async def test_search_skips_hits_that_are_not_lyrics():
+    http = Http({"get": (404, None), "search": (200, [
+        "junk", {"duration": 261.0}, {"duration": 261.0, "syncedLyrics": ""},
+        {"duration": 261.0, "syncedLyrics": "[00:02]the real one"},
+    ])})
+    assert await LyricsFetcher(http).get(INFO) == [LyricLine(2.0, "the real one")]
+
+
+async def test_http_client_reads_only_good_json_replies():
+    import couchside.core.lyrics as lyr
+
+    class Resp:
+        def __init__(self, status, body):
+            self.status, self.body = status, body
+
+        async def json(self, content_type=None):
+            if isinstance(self.body, Exception):
+                raise self.body
+            return self.body
+    assert await lyr.HttpClient._read(Resp(200, {"ok": 1})) == (200, {"ok": 1})
+    assert await lyr.HttpClient._read(Resp(404, {"ignored": 1})) == (404, None)
+    assert await lyr.HttpClient._read(Resp(200, ValueError("not json"))) == (200, None)

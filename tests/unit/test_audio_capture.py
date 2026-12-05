@@ -204,3 +204,72 @@ def test_bars_come_from_the_detector_and_rest_at_zero():
     assert len(pulse.bars) == 64 and pulse.bars[0] == 0.25
     pulse.stop()
     assert pulse.bars == [0.0] * 64
+
+
+def test_the_monitor_stream_is_the_pulse_device(monkeypatch):
+    import sys
+    from types import SimpleNamespace as NS
+
+    from couchside.core import audio_capture as ac
+
+    opened = []
+    devices = [{"name": "HDA Intel"}, {"name": "pulse"}]
+    fake = NS(query_devices=lambda: devices,
+              InputStream=lambda **kw: opened.append(kw) or "stream")
+    monkeypatch.setitem(sys.modules, "sounddevice", fake)
+    monkeypatch.delenv("PULSE_SOURCE", raising=False)
+
+    def callback(*a):
+        return None
+    assert ac.open_monitor_stream(callback, "tv.monitor") == "stream"
+    import os
+    assert os.environ["PULSE_SOURCE"] == "tv.monitor"      # which source PulseAudio records
+    assert opened == [{"device": 1, "channels": 1, "samplerate": ac.SAMPLE_RATE, "blocksize": ac.BLOCK,
+                       "dtype": "float32", "callback": callback}]
+    devices.pop()                                            # no PulseAudio/PipeWire on this machine
+    import pytest
+    with pytest.raises(OSError, match="no PulseAudio"):
+        ac.open_monitor_stream(callback, "tv.monitor")
+
+
+def test_the_worker_runs_jobs_in_order_and_survives_one_that_fails(caplog):
+    import threading
+
+    from couchside.core.audio_capture import _Worker
+
+    worker, ran, done = _Worker(), [], threading.Event()
+
+    def boom():
+        raise RuntimeError("device vanished")
+    worker(lambda: ran.append(1))
+    worker(boom)
+    worker(lambda: ran.append(2))
+    worker(done.set)
+    assert done.wait(5)
+    assert ran == [1, 2] and "audio job failed" in caplog.text
+
+
+def test_a_stream_stopped_while_it_was_opening_is_closed():
+    jobs = []
+    pulse, streams = make(runner=jobs.append)
+    assert pulse.start()
+    real_open = pulse._open
+
+    def open_then_stop(cb, source):
+        stream = real_open(cb, source)
+        pulse.stop()                        # the user left the visualizer meanwhile
+        return stream
+    pulse._open = open_then_stop
+    jobs.pop(0)()
+    assert streams[0].closed and not pulse.running and pulse._stream is None
+
+
+def test_a_stream_that_fails_to_stop_or_close_does_not_raise():
+    class Broken:
+        def stop(self):
+            raise RuntimeError("already stopped")
+
+        def close(self):
+            raise RuntimeError("already closed")
+    assert AudioPulse._close(Broken()) is None
+    assert AudioPulse._close(None) is None

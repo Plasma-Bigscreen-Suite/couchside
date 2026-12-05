@@ -217,3 +217,59 @@ async def test_server_rejected_token_is_auth_failed():
     await asyncio.sleep(0.05)
     assert len(h.clients) == 1
     await h.finish(task)
+
+
+async def test_the_default_client_is_music_assistants_own():
+    from music_assistant_client import MusicAssistantClient
+
+    from couchside.core.connection import default_factory
+    client = default_factory("http://ma.example:8095", "tok")
+    assert isinstance(client, MusicAssistantClient)
+    assert client.server_url == "http://ma.example:8095"
+    await client.connection.disconnect()      # it opened its own HTTP session
+
+
+async def test_a_listener_that_raises_does_not_stop_the_others(caplog):
+    h = Harness([None])
+    seen = []
+
+    def bad(_):
+        raise RuntimeError("listener bug")
+    h.conn._state_cbs.insert(0, bad)
+    h.conn.on_event(bad)
+    h.conn.on_event(seen.append)
+    task = await h.run_until(lambda: h.conn.state is ConnState.CONNECTED)
+    assert h.states[-1] is ConnState.CONNECTED          # the listener after the bad one still heard
+    for cb in list(h.clients[0].subscribers):
+        cb("queue_updated")
+    assert seen == ["queue_updated"]
+    assert "state listener failed" in caplog.text and "event listener failed" in caplog.text
+    await h.finish(task)
+
+
+async def test_stop_while_the_server_is_being_looked_for_ends_the_loop():
+    h = Harness([None])
+    looking, found = asyncio.Event(), asyncio.Event()
+
+    async def slow_url():
+        looking.set()
+        await found.wait()
+        return "http://ma:8095"
+    h.conn._get_url = slow_url
+    task = h.start()
+    await asyncio.wait_for(looking.wait(), 2)
+    await h.conn.stop()
+    found.set()
+    await asyncio.wait_for(task, 2)
+    assert h.clients == [] and h.conn.state is ConnState.IDLE
+
+
+async def test_a_server_that_wants_a_login_waits_for_a_token():
+    from music_assistant_models.errors import AuthenticationRequired
+    h = Harness([AuthenticationRequired("login first"), None], sleep_blocks=True)
+    task = await h.run_until(lambda: h.conn.state is ConnState.AUTH_FAILED)
+    await asyncio.sleep(0.05)
+    assert len(h.clients) == 1 and h.sleeps == []       # no retries until something changes
+    h.conn.retry_now()                                   # a new token was entered
+    await h.until(lambda: h.conn.state is ConnState.CONNECTED)
+    await h.finish(task)

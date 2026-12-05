@@ -68,3 +68,23 @@ def test_capture_source():
 async def test_pactl_missing_returns_empty(monkeypatch):
     monkeypatch.setenv("PATH", "/nonexistent")
     assert await pactl_json("sinks") == ""
+
+
+def fake_pactl(tmp_path, monkeypatch, script):
+    exe = tmp_path / "pactl"
+    exe.write_text("#!/bin/sh\n" + script + "\n")
+    exe.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+
+
+async def test_pactl_json_returns_what_pactl_prints(tmp_path, monkeypatch):
+    fake_pactl(tmp_path, monkeypatch, 'echo "$@" > "${0%/*}/args"; echo \'[{"name":"a"}]\'')
+    assert parse_sinks(await pactl_json("sinks")) == [AudioChoice("sink:a", "a", "Outputs")]
+    assert (tmp_path / "args").read_text().split() == ["-f", "json", "list", "sinks"]
+
+
+async def test_pactl_that_fails_or_hangs_gives_nothing(tmp_path, monkeypatch):
+    fake_pactl(tmp_path, monkeypatch, "echo '[]'; exit 1")
+    assert await pactl_json("sinks") == ""
+    fake_pactl(tmp_path, monkeypatch, "exec /bin/sleep 30")
+    assert await pactl_json("sources", timeout=0.2) == ""

@@ -135,3 +135,51 @@ async def test_admin_skips_are_unlimited_and_failures_dont_go_negative():
     with pytest.raises(GuestError):
         await boost(client, Q, s, g, "b")
     assert g.boosts_used == 0
+
+
+async def test_a_queue_action_music_assistant_refuses_is_a_guest_error():
+    client, s, g, _, _calls = admin_setup()
+    g.admin = True
+
+    async def refuse(qid, iid):
+        raise RuntimeError("nope")
+    client.player_queues.delete_item = refuse
+    with pytest.raises(GuestError, match="didn't work"):
+        await aa.admin_queue(client, Q, s, g, "a", "remove")
+
+
+async def test_volume_steps_need_a_volume_to_step_from():
+    _client, _s, g, _, _calls = admin_setup()
+    g.admin = True
+    host = Host()
+    host.vol = None
+    with pytest.raises(GuestError, match="Volume isn't available"):
+        await aa.admin_volume(host.host(), g, step=5)
+    host.vol = 40
+    with pytest.raises(GuestError, match="Volume isn't available"):
+        await aa.admin_volume(host.host(), g)          # neither a level nor a step
+    assert host.calls == []
+
+
+async def test_a_transfer_that_fails_is_a_guest_error():
+    _client, _s, g, _, _calls = admin_setup()
+    g.admin = True
+    host = Host()
+    h = host.host()
+
+    async def transfer(pid):
+        host.calls.append(("transfer", pid))
+        return False
+    h = aa.AdminHost(volume=h.volume, set_volume=h.set_volume, shuffle=h.shuffle, set_shuffle=h.set_shuffle,
+                     speakers=h.speakers, control=h.control, transfer=transfer)
+    with pytest.raises(GuestError, match="Couldn't move the music"):
+        await aa.admin_speaker(h, g, "kitchen", "transfer")
+    assert host.calls == [("transfer", "kitchen")]
+
+
+async def test_an_unknown_guest_action_is_refused():
+    _client, s, g, other, _calls = admin_setup()
+    g.admin = True
+    with pytest.raises(GuestError, match="Bad request"):
+        await aa.admin_guest(s, g, other.public_id, "promote")
+    assert other.device_id in s.guests

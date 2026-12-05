@@ -251,3 +251,54 @@ async def test_skip_when_the_song_already_changed_is_refused_and_free():
     with pytest.raises(GuestError, match="already changed"):
         await skip(client, Q, "tv", s, g, "something-else")
     assert g.skips_used == 0 and client.players.calls == []
+
+
+async def test_a_queue_music_assistant_no_longer_knows_is_read_from_the_start():
+    client, _s, _g = setup([item("cur", "Now"), item("a", "A")])
+
+    def gone(qid):
+        raise KeyError(qid)
+    client.player_queues.get = gone
+    from couchside.core.guest_actions import _queue
+    current, items = await _queue(client, Q)
+    assert current is None and [i.queue_item_id for i in items] == ["cur", "a"]
+
+
+async def test_a_stale_position_falls_back_to_reading_the_whole_queue():
+    """The queue's index can be ahead of its items for a moment (a song just ended)."""
+    client, _s, _g = setup([item("old", "Old"), item("cur", "Now"), item("a", "A")])
+    q = client.player_queues
+    q.current_index = 2          # points past the current song
+    from couchside.core.guest_actions import _queue
+    current, items = await _queue(client, Q)
+    assert current == "cur" and [i.queue_item_id for i in items] == ["old", "cur", "a"]
+
+
+async def test_a_song_is_added_even_when_the_queue_cannot_be_read_back():
+    client, s, g = setup([item("cur", "Now")])
+    await searched(client, s, g, "library://track/9")
+    q = client.player_queues
+    real, reads = q.get_queue_items, []
+
+    async def read(qid, limit=500, offset=0):
+        reads.append(qid)
+        if len(reads) > 1:       # the read after adding fails
+            raise RuntimeError("busy")
+        return await real(qid, limit=limit, offset=offset)
+    q.get_queue_items = read
+    await add_track(client, Q, "tv", s, g, "library://track/9", now=0.0)
+    assert ("play_media", "library://track/9", "next") in q.calls
+    assert len(q.items) == 2
+
+
+async def test_a_song_that_cannot_be_put_in_its_place_is_still_added(caplog):
+    client, s, g = setup([item("cur", "Now"), item("mine", "Mine")])
+    s.note_added(g, "mine", 0.0)             # one guest song waits: the new one goes behind it
+    await searched(client, s, g, "library://track/9")
+    q = client.player_queues
+
+    async def stuck(qid, iid, pos_shift=1):
+        raise RuntimeError("cannot move")
+    q.move_item = stuck
+    await add_track(client, Q, "tv", s, g, "library://track/9", now=0.0)
+    assert len(q.items) == 3 and "placing guest song failed" in caplog.text

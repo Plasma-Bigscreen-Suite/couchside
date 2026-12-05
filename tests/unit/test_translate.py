@@ -72,3 +72,19 @@ async def test_errors_are_none():
     for t in (GoogleTranslator(Http(RuntimeError("x"))), DeepLTranslator(Http((403, None)), "k:fx"),
               LibreTranslator(Http((200, {"translatedText": "not a list"})), "http://x")):
         assert await t.translate(LINES) is None
+
+
+async def test_nothing_to_translate_asks_nobody():
+    http = Http((200, []))
+    assert await GoogleTranslator(http).translate(["", "  "]) == ["", ""]
+    assert http.calls == []
+
+
+async def test_a_translator_without_a_backend_fails_quietly():
+    from couchside.core.translate import Translator
+    assert await Translator(Http((200, []))).translate(LINES) is None
+
+
+async def test_google_replies_that_are_not_a_translation_are_none():
+    for reply in ((429, None), (200, {"error": 1}), (200, []), (200, ["text"])):
+        assert await GoogleTranslator(Http(reply)).translate(LINES) is None, reply

@@ -108,3 +108,12 @@ def test_party_has_a_guest_cap():
     with pytest.raises(GuestError, match="full"):
         s.join("device-extra-abc", "Late")
     s.join("device-0001-abc", "G1 again")  # someone already in can still rejoin
+
+
+def test_only_the_newest_search_results_stay_addable():
+    from couchside.core.guests import GuestRules, GuestSession
+    g = GuestSession(GuestRules()).join("device-abcdef12", "Sam")
+    g.offer(f"library://track/{n}" for n in range(600))
+    assert len(g.offered) == 500
+    g.offer(["library://track/new"])
+    assert "library://track/new" in g.offered and len(g.offered) <= 501

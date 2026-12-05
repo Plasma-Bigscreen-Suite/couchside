@@ -56,3 +56,81 @@ def test_choose_server_first_when_no_preference_or_gone():
     assert choose_server(servers, None).server_id == "a"
     assert choose_server(servers, "zzz").server_id == "a"
     assert choose_server([], "a") is None
+
+
+async def test_discover_resolves_what_the_browser_finds(monkeypatch):
+    """discover_mass on a stand-in zeroconf: two announcements of one server and one that
+    doesn't resolve give one server, and the browser and zeroconf are closed."""
+    import asyncio
+    from types import SimpleNamespace as NS
+
+    from zeroconf import ServiceStateChange
+
+    from couchside.core import discovery
+
+    log = []
+
+    class Zeroconf:
+        def __init__(self):
+            self.zeroconf = NS()
+
+        async def async_close(self):
+            log.append("zeroconf closed")
+
+    class Info:
+        def __init__(self, service_type, name):
+            assert service_type == discovery.SERVICE_TYPE
+            self.name, self.port = name, 8095
+            self.properties = {**REAL_TXT, b"base_url": None}
+
+        async def async_request(self, zc, timeout_ms):
+            await asyncio.sleep(0.05)          # still resolving when the browse time is up
+            return "silent" not in self.name
+
+        def parsed_scoped_addresses(self):
+            return [] if "noaddress" in self.name else ["10.0.0.9"]
+
+    class Browser:
+        def __init__(self, zc, service_type, handlers):
+            assert service_type == discovery.SERVICE_TYPE
+            for name in ("ma", "ma-again", "silent", "noaddress"):
+                handlers[0](zc, service_type, f"{name}.{service_type}", ServiceStateChange.Added)
+            handlers[0](zc, service_type, f"gone.{service_type}", ServiceStateChange.Removed)
+
+        async def async_cancel(self):
+            log.append("browser cancelled")
+
+    monkeypatch.setattr("zeroconf.asyncio.AsyncZeroconf", Zeroconf)
+    monkeypatch.setattr("zeroconf.asyncio.AsyncServiceInfo", Info)
+    monkeypatch.setattr("zeroconf.asyncio.AsyncServiceBrowser", Browser)
+    servers = await discovery.discover_mass(timeout=0.01)
+    assert servers == [MassServer(server_id="9cc41ff7c04e48e6a502301970c5af11",
+                                  name="Music Assistant (d5369777-music-assistant)",
+                                  base_url="http://10.0.0.9:8095", version="2.10.9")]
+    assert log == ["browser cancelled", "zeroconf closed"]
+
+
+async def test_discover_with_nothing_on_the_network(monkeypatch):
+    from types import SimpleNamespace as NS
+
+    from couchside.core import discovery
+
+    closed = []
+
+    class Zeroconf:
+        zeroconf = NS()
+
+        async def async_close(self):
+            closed.append("zeroconf")
+
+    class Browser:
+        def __init__(self, *a, **k):
+            pass
+
+        async def async_cancel(self):
+            closed.append("browser")
+
+    monkeypatch.setattr("zeroconf.asyncio.AsyncZeroconf", Zeroconf)
+    monkeypatch.setattr("zeroconf.asyncio.AsyncServiceBrowser", Browser)
+    assert await discovery.discover_mass(timeout=0.01) == []
+    assert closed == ["browser", "zeroconf"]

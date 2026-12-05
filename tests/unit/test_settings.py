@@ -158,3 +158,27 @@ def test_visualizer_and_look_settings(tmp_path):
     assert load_settings(p).visualizer_intensity == 1.0 and load_settings(p).visualizer_mode == "radial"
     p.write_text('{"visualizer_intensity": true}')
     assert load_settings(p).visualizer_intensity == 1.0
+
+
+def test_settings_that_are_not_an_object_use_defaults(tmp_path):
+    from couchside.core.settings import AppSettings, load_settings
+    path = tmp_path / "settings.json"
+    path.write_text('["not", "an", "object"]')
+    assert load_settings(path) == AppSettings()
+
+
+def test_a_failed_write_keeps_the_old_file_and_leaves_no_temporary_one(tmp_path, monkeypatch):
+    import os
+
+    import pytest
+
+    from couchside.core import settings
+    path = tmp_path / "settings.json"
+    path.write_text("old")
+
+    def no_space(src, dst):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(os, "replace", no_space)
+    with pytest.raises(OSError, match="No space"):
+        settings._atomic_write(path, "new")
+    assert path.read_text() == "old" and [f.name for f in tmp_path.iterdir()] == ["settings.json"]

@@ -103,3 +103,54 @@ async def test_portal_error_reply_is_handled():
     bus.call = err
     up = fp.PortalUpdater(bus_factory=lambda: _ret(bus))
     assert await up.start(lambda i: None, lambda p: None) is False
+
+
+def test_in_flatpak_is_told_by_the_sandbox_marker():
+    from pathlib import Path
+    assert fp.in_flatpak() is Path("/.flatpak-info").exists()
+
+
+async def test_a_call_without_a_reply_is_an_error():
+    import pytest
+    up, bus, _, _ = await started()
+
+    async def silent(msg):
+        return None
+    bus.call = silent
+    with pytest.raises(RuntimeError, match="Update: no reply"):
+        await up.update()
+
+
+async def test_spawn_connects_when_no_monitor_was_started():
+    bus = FakeBus()
+    up = fp.PortalUpdater(bus_factory=lambda: _ret(bus))
+    assert await up.spawn_latest(["couchside"]) == 4242
+    assert [m.member for m in bus.calls] == ["Spawn"] and bus.calls[0].body[3] == {}
+
+
+async def test_close_closes_the_monitor_and_leaves_the_bus():
+    up, bus, _, _ = await started()
+    await up.close()
+    last = bus.calls[-1]
+    assert (last.path, last.interface, last.member) == (MON, fp.MONITOR_IFACE, "Close")
+    assert bus.disconnected
+    await up.close()                      # twice is fine: nothing left to close
+    assert [m.member for m in bus.calls].count("Close") == 1
+
+
+async def test_close_leaves_the_bus_even_when_the_monitor_is_gone():
+    up, bus, _, _ = await started()
+
+    async def gone(msg):
+        raise OSError("portal went away")
+    bus.call = gone
+    await up.close()
+    assert bus.disconnected
+
+
+async def test_close_without_a_monitor_only_leaves_the_bus():
+    bus = FakeBus()
+    up = fp.PortalUpdater(bus_factory=lambda: _ret(bus))
+    await up.spawn_latest(["couchside"])
+    await up.close()
+    assert bus.disconnected and [m.member for m in bus.calls] == ["Spawn"]

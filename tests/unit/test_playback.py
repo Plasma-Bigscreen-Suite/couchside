@@ -338,3 +338,43 @@ def test_no_next_song_is_empty():
     q = queue()
     q.next_item = NS(queue_item_id="n2", name="Radio stream", media_item=None, image=None)
     assert make_playing(queue=q).next_title == "Radio stream"
+
+
+def test_a_listener_that_raises_does_not_stop_the_others(caplog):
+    _conn, pb, changes = make([player(CID)])
+    pb._cbs.insert(0, lambda: 1 / 0)
+    pb.refresh()
+    assert changes == [1] and "playback listener failed" in caplog.text
+
+
+def test_now_playing_survives_a_queue_or_artwork_that_cannot_be_read():
+    media = NS(title="Song", artist="Band", album=None, image_url=None, duration=200, uri="x://1",
+               elapsed_time=5.0, elapsed_time_last_updated=None, queue_id=None)
+    conn, pb, _ = make([player(CID, media=media, state="playing")])
+
+    def broken(qid):
+        raise RuntimeError("queue gone")
+    conn.client.player_queues.get = broken
+    pb.refresh()
+    assert pb.now_playing.title == "Song" and pb.now_playing.artist == "Band"
+
+
+async def test_commands_music_assistant_refuses_are_logged_not_raised(caplog):
+    media = NS(title="Song", artist="Band", album=None, image_url=None, duration=200, uri="x://1",
+               elapsed_time=5.0, elapsed_time_last_updated=None, queue_id=None)
+    queue = NS(queue_id=CID, shuffle_enabled=False, repeat_mode=RepeatMode.OFF, elapsed_time=5.0,
+               elapsed_time_last_updated=1.0, current_item=None, state="playing")
+    conn, pb, _ = make([player(CID, media=media, state="playing", volume_level=30)], queues=[queue])
+    pb.refresh()
+    assert pb.now_playing.queue_id == CID
+
+    async def refuse(*a):
+        raise RuntimeError("player unavailable")
+    conn.client.player_queues.shuffle = refuse
+    conn.client.players.volume_set = refuse
+    conn.client.players.play_pause = refuse
+    await pb.toggle_shuffle()
+    await pb.set_volume(50)
+    await pb.play_pause()
+    for failed in (f"shuffle on queue {CID}", f"volume_set on {CID}", f"play_pause on {CID}"):
+        assert f"{failed} failed" in caplog.text

@@ -132,3 +132,10 @@ async def test_action_failure_is_false():
     assert not await speaker_action(client(fail=True), TV, MAC, "sync")
     assert not await speaker_action(client(), TV, MAC, "explode")
     assert not await speaker_action(client(), TV, "missing", "transfer")
+
+
+async def test_unsync_without_a_leader_and_editing_a_missing_group_do_nothing():
+    c = client()
+    assert await speaker_action(c, None, MAC, "unsync") is False      # nothing it is synced to
+    assert await speaker_action(c, TV, "no-such-group", "edit_group", members=[TV]) is False
+    assert c.players.calls == []

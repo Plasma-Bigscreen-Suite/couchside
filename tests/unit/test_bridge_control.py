@@ -43,3 +43,23 @@ async def test_invalid_envelopes(raw):
     result = json.loads(await Dispatcher(dict, execute).handle(raw))
     assert not result["ok"]
     execute.assert_not_awaited()
+
+
+async def test_an_oversized_request_is_refused_before_it_is_parsed():
+    execute = AsyncMock()
+    dispatcher = Dispatcher(dict, execute)
+    request = {"id": "big", "command": "focus", "pad": "x" * 20000}
+    reply = json.loads(await dispatcher.handle(json.dumps(request)))
+    assert reply == {"id": None, "ok": False,
+                     "error": {"code": "invalid_request", "message": "Request too large"}}
+    execute.assert_not_awaited()
+
+
+async def test_only_the_newest_replies_are_remembered():
+    execute = AsyncMock(return_value={})
+    dispatcher = Dispatcher(dict, execute)
+    for n in range(130):
+        await dispatcher.handle(json.dumps({"id": f"r{n}", "command": "focus"}))
+    assert len(dispatcher.cache) == 128 and "r0" not in dispatcher.cache and "r129" in dispatcher.cache
+    await dispatcher.handle(json.dumps({"id": "r129", "command": "focus"}))   # a retry: answered from memory
+    assert execute.await_count == 130

@@ -125,3 +125,14 @@ def test_tempo_ignores_gaps_too_long_or_short_and_rests_in_silence():
     assert t.bpm(6.1 + 3.5) == TempoTracker.RESTING      # no beat for 3 s: slow again
     t.reset()
     assert t.bpm(6.2) == TempoTracker.RESTING
+
+
+def test_a_block_longer_than_expected_uses_its_newest_samples():
+    import numpy as np
+
+    from couchside.core.beat import BeatDetector
+    d, same = BeatDetector(48000, 1024), BeatDetector(48000, 1024)
+    t = np.arange(4096) / 48000
+    long_block = (0.5 * np.sin(2 * np.pi * 440 * t)).astype(np.float32)
+    assert d.feed(long_block) == same.feed(long_block[-1024:])
+    assert list(d.bars) == list(same.bars)
