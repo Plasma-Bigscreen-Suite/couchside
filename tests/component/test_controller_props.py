@@ -1473,3 +1473,430 @@ async def test_no_crossfade_rows_without_a_server(ctl):
     ctl.loadCrossfade()
     await settle()
     assert ctl.crossfadeKnown is False
+
+
+# --- the controller's own edges: discovery, pairing, Music Assistant failures ---------------
+
+async def test_a_discovered_server_is_kept_once_connected(ctl, monkeypatch):
+    import couchside.ui.controller as c
+    from couchside.core.discovery import MassServer
+    found = [MassServer("other", "Other", "http://10.0.0.9:8095", "2.6"),
+             MassServer("home", "Home", "http://10.0.0.2:8095", "2.6")]
+
+    async def discover():
+        return found
+    monkeypatch.setattr(c, "discover_mass", discover)
+    assert await ctl._get_url() == "http://10.0.0.9:8095"      # the first one found
+    wire(ctl)
+    ctl._on_update()                                           # connected: that one is kept
+    assert ctl._preferred_server_id == "other"
+    found.reverse()
+    assert await ctl._get_url() == "http://10.0.0.9:8095"      # not whichever answers first
+    found.clear()
+    assert await ctl._get_url() is None and ctl._pending_server_id is None
+    ctl._settings.server_url = "http://ma.test:8095"
+    assert await ctl._get_url() == "http://ma.test:8095"       # a typed address wins
+
+
+async def test_pairing_events_reach_the_status_line(ctl):
+    from couchside.sendspin.pairing import PairingEvent
+    refreshed = []
+    ctl.playback.refresh = lambda: refreshed.append(1)
+    ctl.on_pairing_event(PairingEvent.CODE, "123456")
+    assert ctl._pairing_code == "123456"
+    ctl.on_pairing_event(PairingEvent.FAILED, "timeout")
+    assert ctl.statusText == "Pairing failed: timeout" and ctl._pairing_code == ""
+    ctl.on_pairing_event(PairingEvent.CODE, "654321")          # a new code clears the error
+    assert ctl.statusText != "Pairing failed: timeout"
+    ctl.on_pairing_event(PairingEvent.STARTED, "sendspin-tv")
+    assert ctl._client_id == "sendspin-tv" and refreshed == [1]
+    ctl.playback.local_player_found = True                     # paired: the code goes away
+    ctl._on_update()
+    assert ctl._pairing_code == ""
+
+
+async def test_lyrics_stored_in_music_assistant(ctl):
+    assert await ctl._ma_lrc("x://t/1") is None                # not connected
+    wire(ctl)
+    asked = []
+
+    async def get_item_by_uri(uri):
+        asked.append(uri)
+        return NS(metadata=NS(lrc_lyrics="[00:01.00]hello"))
+    ctl.conn.client.music = NS(get_item_by_uri=get_item_by_uri)
+    assert await ctl._ma_lrc("x://t/1") == "[00:01.00]hello" and asked == ["x://t/1"]
+
+
+async def test_close_closes_the_update_monitor(ctl):
+    closed = []
+
+    class Updater:
+        async def close(self):
+            closed.append(1)
+    ctl._updater = Updater()
+    await ctl.close()
+    assert closed == [1]
+
+
+def test_the_translator_follows_the_setting(ctl):
+    from couchside.core.settings import save_secret
+    from couchside.core.translate import DeepLTranslator, GoogleTranslator, LibreTranslator
+    assert isinstance(ctl._translator(), GoogleTranslator)
+    save_secret("deepl_key", "abc:fx")
+    ctl._settings.translate_service = "deepl"
+    t = ctl._translator()
+    assert isinstance(t, DeepLTranslator) and t._key == "abc:fx"
+    ctl._settings.translate_service = "libretranslate"
+    ctl._settings.libretranslate_url = "http://pi:5000/"
+    t = ctl._translator()
+    assert isinstance(t, LibreTranslator) and t._url == "http://pi:5000"
+
+
+async def test_translations_are_remembered_per_song_and_bounded(ctl, monkeypatch):
+    t = FakeTranslator(["one", "", "three"])
+    monkeypatch.setattr(ctl, "_translator", lambda: t)
+    ctl.toggleLyricsTranslate()
+    await lyrics_for(ctl, PUNJABI)
+    await settle()
+    await lyrics_for(ctl, PUNJABI, uri="x://2")
+    await settle()
+    await lyrics_for(ctl, PUNJABI)                             # back to the first song
+    await settle()
+    assert len(t.asked) == 2                                   # from memory, not asked again
+    assert [ln["sub"] for ln in ctl.lyricLines] == ["one", "", "three"]
+    for n in range(101):
+        ctl._translations[(f"old|{n}", "google")] = ["x"]
+    await lyrics_for(ctl, PUNJABI, uri="x://3")
+    await settle()
+    assert len(ctl._translations) == 100 and ("old|0", "google") not in ctl._translations
+
+
+def test_queue_events_for_another_queue_are_ignored(ctl, monkeypatch):
+    wire(ctl)
+    loads = []
+    monkeypatch.setattr(ctl, "loadQueue", lambda: loads.append(1))
+    ctl._queue_visible = True
+    ctl._on_event(NS(event=NS(value="queue_items_updated"), object_id="kitchen"))
+    assert loads == []
+
+
+def test_queue_ids_when_music_assistant_misbehaves(ctl):
+    wire(ctl)
+    ctl.conn.client.players = NS(get=lambda pid: NS(active_source="radio"), __iter__=None)
+    ctl.conn.client.player_queues = NS(get=lambda q: NS(current_item=NS(queue_item_id="i1")))
+    assert ctl._queue_id() == "radio"                          # the source is a queue
+    assert ctl._current_item_id("radio") == "i1"
+
+    def broken(q):
+        raise RuntimeError("MA went away")
+    ctl.conn.client.player_queues = NS(get=broken)
+    assert ctl._queue_id() == "tv"                             # falls back to the player
+    assert ctl._current_item_id("tv") is None
+
+
+async def test_old_searches_are_forgotten(ctl, monkeypatch):
+    wire(ctl)
+
+    async def fake_search(client, q, limit=12, library_only=False):
+        return SearchOutcome(rows=[("Tracks", [CARD])])
+    monkeypatch.setattr("couchside.ui.controller.library.search", fake_search)
+    for n in range(31):
+        ctl.search(f"song {n}")
+        await settle()
+    assert len(ctl._search_cache) == 30 and "song 0" not in ctl._search_cache
+    assert "song 30" in ctl._search_cache
+
+
+def test_switching_speakers_reloads_a_visible_queue(ctl, monkeypatch):
+    wire(ctl)
+    loads = []
+    monkeypatch.setattr(ctl, "loadQueue", lambda: loads.append(1))
+    ctl.playback.refresh = lambda: None
+    ctl._queue_visible = True
+    ctl.controlSpeaker("mac")
+    assert loads == [1]
+
+
+async def test_admins_move_the_queue_to_another_speaker(ctl, monkeypatch):
+    import couchside.ui.controller as c
+    wire(ctl)
+    moves = []
+
+    async def action(client, active, player_id, kind, members=()):
+        moves.append((active, player_id, kind))
+        return True
+    monkeypatch.setattr(c.speakers, "speaker_action", action)
+    host = ctl._admin_host()
+    assert await host.transfer("mac") is True and moves == [("tv", "mac", "transfer")]
+    ctl.conn.client = None                                     # lost the connection meanwhile
+    assert await host.transfer("mac") is False and len(moves) == 1
+
+
+async def test_guest_actions_need_a_party_and_a_known_action(guest_ctl):
+    ctl = guest_ctl
+    changed = []
+    ctl.guestChanged.connect(lambda: changed.append(1))
+    ctl.guestAction("g1", "promote")                           # guest mode is off
+    assert changed == [] and ctl.toast == ""
+    ctl.toggleGuestMode()
+    await settle_long()
+    changed.clear()
+    ctl.guestAction("g1", "dance")
+    assert changed == [] and ctl.toast == ""
+
+
+async def test_an_admin_code_expires_on_its_own(guest_ctl, monkeypatch):
+    import couchside.ui.controller as c
+    from tests.conftest import until
+    ctl = guest_ctl
+    monkeypatch.setattr(c, "CODE_TTL", 0.0)                    # expires half a second after showing
+    ctl.toggleGuestMode()
+    await settle_long()
+    ctl.showAdminCode()
+    assert ctl._guest_session.admin_code
+    await until(lambda: ctl._guest_session.admin_code is None, timeout=5, what="the code to expire")
+    assert ctl.adminCode == ""
+
+
+class BusyGuestServer(FakeGuestServer):
+    async def start(self):
+        self.started += 1
+        raise OSError(98, "Address already in use")
+
+
+async def test_guest_mode_that_cannot_listen_says_so(ctl, monkeypatch):
+    busy = BusyGuestServer()
+    monkeypatch.setattr(ctl, "_make_guest_server", lambda: busy)
+    monkeypatch.setattr("couchside.ui.controller.lan_ip", lambda probe="": "192.168.1.20")
+    ctl.toggleGuestMode()
+    await settle_long()
+    assert not ctl.guestMode and "port 8780 busy" in ctl.toast
+
+
+async def test_moving_guest_mode_to_a_busy_port_says_so(guest_ctl, monkeypatch):
+    ctl = guest_ctl
+    ctl.toggleGuestMode()
+    await settle_long()
+    busy = BusyGuestServer()
+    monkeypatch.setattr(ctl, "_make_guest_server", lambda: busy)
+    ctl.setGuestPort("8791")
+    await settle_long()
+    assert ctl._fake_server.stopped == 1 and busy.started == 1 and "port 8791 busy" in ctl.toast
+
+
+async def test_guest_port_changes_with_guest_mode_off(guest_ctl):
+    ctl = guest_ctl
+    ctl.toggleGuestMode()
+    await settle_long()
+    ctl.toggleGuestMode()                                      # off: the server is kept, stopped
+    await settle_long()
+    assert ctl._fake_server.stopped == 1
+    changed = []
+    ctl.guestChanged.connect(lambda: changed.append(1))
+    ctl.setGuestPort("8780")                                   # the port it already has
+    assert changed == []
+    ctl.setGuestPort("8792")
+    await settle_long()
+    assert ctl._fake_server.stopped == 2 and ctl._guest_server is None and ctl.guestPort == 8792
+
+
+def test_guest_public_url_is_made_a_link(ctl):
+    ctl.setGuestPublicUrl("party.example.com")
+    assert ctl.guestPublicUrl == "https://party.example.com"
+    ctl.setGuestPublicUrl("ftp://party.example.com")
+    assert ctl.guestPublicUrl == "https://party.example.com" and "must start with" in ctl.toast
+
+
+def test_crossfade_controls_wait_for_music_assistant(ctl, monkeypatch):
+    import couchside.ui.controller as c
+    from couchside.core.crossfade import Crossfade
+    changes = []
+    monkeypatch.setattr(ctl, "_change_crossfade", lambda *a: changes.append(a))
+    ctl.toggleCrossfade()                                      # not read yet
+    ctl.setCrossfadeMode("smart_crossfade")
+    ctl.stepCrossfadeSeconds(1)
+    ctl._crossfade = Crossfade(enabled=True, mode="global", server_mode="smart_crossfade", seconds=8)
+    ctl.toggleCrossfade()                                      # no speaker to apply it to
+    ctl.setCrossfadeMode("smart_crossfade")
+    wire(ctl)
+    monkeypatch.setattr(ctl, "_queue_id", lambda: "q")
+    ctl.setCrossfadeMode("global")                             # already so
+    assert changes == []
+    monkeypatch.setattr(c.crossfade, "set_mode", lambda client, qid, mode: ("mode", mode))
+    ctl.setCrossfadeMode("standard_crossfade")
+    assert changes[0][0] == ("mode", "standard_crossfade")
+
+
+# --- the real seams behind the fakes above: processes, files, Qt, timers ---------------
+
+def stub_command(tmp_path, monkeypatch, name, script):
+    """An executable `name` on PATH that runs `script` (sh)."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    exe = bin_dir / name
+    exe.write_text("#!/bin/sh\n" + script + "\n")
+    exe.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{__import__('os').environ['PATH']}")
+    return bin_dir
+
+
+async def test_pulseaudio_is_asked_through_pactl(ctl, tmp_path, monkeypatch):
+    stub_command(tmp_path, monkeypatch, "pactl", 'echo "$@" > "${0%/*}/args"; echo \'[{"name":"hdmi"}]\'')
+    assert await ctl._pactl("sinks") == '[{"name":"hdmi"}]\n'
+    assert (tmp_path / "bin/args").read_text().split() == ["-f", "json", "list", "sinks"]
+
+
+async def test_sendspins_own_audio_devices(ctl, monkeypatch):
+    import sys
+
+    import couchside.ui.controller as c
+    monkeypatch.setattr(c, "AUDIO_DEVICES_ARGV", [
+        sys.executable, "-c", "print('Audio devices:'); print('  [0] HDMI 0'); print('  [1] USB DAC')"])
+    assert await ctl._list_audio_devices() == ["HDMI 0", "USB DAC"]
+    monkeypatch.setattr(c, "AUDIO_DEVICES_ARGV", [sys.executable, "-c", "import time; time.sleep(30)"])
+    assert await ctl._list_audio_devices(timeout=0.3) == []   # a hung listing gives up
+
+
+async def test_a_failed_device_listing_keeps_the_known_devices(ctl, monkeypatch, caplog):
+    ctl._audio_devices = ["HDMI 0"]
+
+    async def broken():
+        raise OSError("no such program")
+
+    async def no_pactl(kind):
+        return ""
+    monkeypatch.setattr(ctl, "_list_audio_devices", broken)
+    monkeypatch.setattr(ctl, "_pactl", no_pactl)
+    ctl.loadAudioDevices()
+    await settle()
+    assert ctl._audio_devices == ["HDMI 0"] and "listing audio devices failed" in caplog.text
+
+
+async def test_versions_are_checked_at_launch_then_daily(ctl, monkeypatch):
+    import couchside.ui.controller as c
+    real_sleep, slept, checks = asyncio.sleep, [], []
+
+    class Stop(Exception):
+        pass
+
+    async def fake_sleep(seconds):
+        slept.append(seconds)
+        if seconds == c.updates.CHECK_EVERY and len(slept) > 2:
+            raise Stop
+        await real_sleep(0)
+
+    async def sendspin():
+        checks.append("sendspin")
+
+    async def app():
+        checks.append("app")
+    monkeypatch.setattr(c.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(ctl, "check_sendspin_version", sendspin)
+    monkeypatch.setattr(ctl, "check_app_version", app)
+    with pytest.raises(Stop):
+        await ctl.check_versions_forever()
+    assert slept == [3, c.updates.CHECK_EVERY, c.updates.CHECK_EVERY]
+    assert checks == ["sendspin", "app", "sendspin", "app"]
+
+
+async def test_no_update_monitor_outside_flatpak(ctl, monkeypatch):
+    import couchside.core.flatpak_portal as fp
+    monkeypatch.setattr(fp, "in_flatpak", lambda: False)
+    await ctl.start_update_monitor()
+    assert ctl.updateState == "unavailable" and ctl._updater is None
+
+
+async def test_update_progress_only_counts_while_updating(ctl):
+    from couchside.core.flatpak_portal import Progress
+    up = FakeUpdater()
+    await ctl.start_update_monitor(up)
+    up.on_progress(Progress("running", 40, ""))                # Flatpak updating on its own
+    assert ctl.updateState == "current" and ctl._update_percent == 0
+
+
+async def test_an_update_that_cannot_start_is_offered_again(ctl):
+    up = FakeUpdater()
+
+    async def refuse():
+        raise RuntimeError("portal said no")
+    up.update = refuse
+    await ctl.start_update_monitor(up)
+    up.on_available({})
+    ctl.installUpdate()
+    await settle()
+    assert ctl.updateState == "available" and "didn't start" in ctl.toast
+
+
+async def test_an_update_restarts_even_when_the_old_speaker_lingers(ctl, monkeypatch, caplog):
+    import couchside.ui.controller as c
+    up = FakeUpdater()
+    await ctl.start_update_monitor(up)
+    monkeypatch.setattr(c, "request_exit", lambda: None)
+
+    async def stuck(timeout):
+        return False
+    monkeypatch.setattr(ctl, "_wait_sendspin_stopped", stuck)
+    quits = []
+    monkeypatch.setattr(ctl, "_quit_app", lambda: quits.append(1))
+    await ctl._restart_into_update()
+    assert "didn't stop in time" in caplog.text
+    assert up.spawned == [["couchside-sendspin"], ["couchside"]] and quits == [1]
+
+
+@pytest.fixture
+def state_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    return tmp_path / "state" / "couchside"
+
+
+async def test_waiting_for_the_speaker_supervisor_to_stop(ctl, state_dir):
+    from couchside.sendspin.runner import acquire_lock, lock_path
+    assert await ctl._wait_sendspin_stopped(1) is True         # nothing holds the lock
+    held = acquire_lock(lock_path())
+    try:
+        assert ctl._sendspin_running() is True
+        assert await ctl._wait_sendspin_stopped(0.4) is False
+    finally:
+        held.close()
+    assert ctl._sendspin_running() is False
+
+
+def test_the_speaker_status_is_read_from_the_state_directory(ctl, state_dir):
+    from couchside.sendspin.runner import status_path, write_status
+    assert ctl._sendspin_status() is None
+    write_status(status_path(), "running", build="b1", pid=42)
+    assert ctl._sendspin_status()["state"] == "running" and ctl._sendspin_status()["build"] == "b1"
+
+
+async def test_the_speaker_supervisor_is_started_and_restarted(ctl, tmp_path, state_dir, monkeypatch, caplog):
+    from tests.conftest import until
+    marker = tmp_path / "started"
+    stub_command(tmp_path, monkeypatch, "couchside-sendspin", f'echo started >> "{marker}"')
+    ctl._start_local_sendspin()
+    await until(marker.exists, timeout=5, what="couchside-sendspin to start")
+
+    async def stuck(timeout):
+        return False
+    monkeypatch.setattr(ctl, "_wait_sendspin_stopped", stuck)
+    ctl._clock = lambda: 500.0
+    await ctl._restart_sendspin()
+    assert (state_dir / "sendspin.control").read_text() == "exit"   # the old one is asked to go
+    assert "didn't stop in time" in caplog.text and ctl._last_start == 500.0
+    await until(lambda: marker.read_text().count("started") == 2, timeout=5, what="the restart")
+
+
+def test_quitting_asks_qt_to_quit(ctl, monkeypatch):
+    from PySide6.QtCore import QCoreApplication
+    asked = []
+    monkeypatch.setattr(QCoreApplication, "quit", lambda: asked.append(1))
+    ctl._quit_app()
+    assert asked == [1]
+
+
+def test_health_checks_run_every_five_seconds(ctl):
+    ctl.startHealthChecks()
+    timer = ctl._health_timer
+    assert timer.isActive() and timer.interval() == 5000
+    ctl.startHealthChecks()                                    # once only
+    assert ctl._health_timer is timer
+    timer.stop()

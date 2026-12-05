@@ -340,6 +340,19 @@ def test_no_next_song_is_empty():
     assert make_playing(queue=q).next_title == "Radio stream"
 
 
+def test_next_song_artwork_that_cannot_be_read_is_left_out():
+    class BrokenArt:
+        name, artist_str = "Luna", "Bolier"
+
+        @property
+        def image(self):
+            raise ValueError("bad image record")
+    q = queue()
+    q.next_item = NS(queue_item_id="n3", name="Bolier - Luna", media_item=BrokenArt())
+    np = make_playing(queue=q)
+    assert (np.next_title, np.next_artist, np.next_image_url) == ("Luna", "Bolier", None)
+
+
 def test_a_listener_that_raises_does_not_stop_the_others(caplog):
     _conn, pb, changes = make([player(CID)])
     pb._cbs.insert(0, lambda: 1 / 0)
