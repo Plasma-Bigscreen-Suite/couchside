@@ -22,9 +22,42 @@ def test_stamp_writes_build_info_and_metainfo(tmp_path):
     root = tree(tmp_path)
     stamp_release.stamp("0.7.12", "abcdef1234567890", "2026-11-12", root=root)
     assert json.loads((root / "src/couchside/build_info.json").read_text()) == {
-        "version": "0.7.12", "commit": "abcdef123456", "feed": "https://shreyasajj.github.io/couchside/latest.json"}
+        "version": "0.7.12", "commit": "abcdef123456", "feed": "https://plasma-bigscreen-suite.github.io/couchside/latest.json"}
     metainfo = (root / "flatpak" / stamp_release.METAINFO.name).read_text()
     assert '<release version="0.7.12" date="2026-11-12"' in metainfo
+
+
+SITE = "https://plasma-bigscreen-suite.github.io/couchside"
+
+
+def test_the_feed_and_the_repo_are_on_the_site_that_is_published():
+    """The repository moved to the Plasma-Bigscreen-Suite organisation, and its Pages site
+    with it: the old user site answers 404, so a build stamped with it never sees an update."""
+    feed = stamp_release.FEED
+    assert feed == f"{SITE}/latest.json"
+    wf = (ROOT / ".github/workflows/release.yml").read_text()
+    assert f"REPO_URL: {SITE}/repo/" in wf                 # the remote the TVs pull from
+    assert f"{SITE}/couchside.flatpakref" in (ROOT / "README.md").read_text()
+    for path in [*(ROOT / ".github").rglob("*.yml"), *(ROOT / "flatpak").glob("*.*"),
+                 *(ROOT / "src").rglob("*.py")]:
+        assert "shreyasajj.github.io" not in path.read_text(), path
+
+
+async def test_a_stamped_build_asks_the_published_feed(tmp_path, monkeypatch):
+    from couchside.core import updates
+
+    root = tree(tmp_path)
+    stamp_release.stamp("0.10.0", "abcdef1234567890", "2026-12-05", root=root)
+    monkeypatch.setattr(updates, "BUILD_INFO", root / "src/couchside/build_info.json")
+    asked = []
+
+    async def http(url, params):
+        asked.append(url)
+        return 200, {"version": "0.10.1", "commit": "0123"}
+    info = updates.build_info()
+    latest = await updates.latest_app_version(http, info["feed"])
+    assert asked == [f"{SITE}/latest.json"]
+    assert updates.is_newer(latest, info["version"])
 
 
 def test_stamp_refuses_bad_input(tmp_path):

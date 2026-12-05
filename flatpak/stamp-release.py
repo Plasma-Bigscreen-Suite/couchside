@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 METAINFO = ROOT / "flatpak/io.github.shreyasajj.Couchside.metainfo.xml"
 BUILD_INFO = ROOT / "src/couchside/build_info.json"
-FEED = "https://shreyasajj.github.io/couchside/latest.json"
+FEED = "https://plasma-bigscreen-suite.github.io/couchside/latest.json"
 
 
 def stamp(version: str, commit: str, date: str, feed: str = FEED, root: Path = ROOT) -> None:

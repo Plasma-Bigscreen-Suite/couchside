@@ -16,7 +16,7 @@ installs per-user; no `sudo` needed.
 
 ```bash
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-flatpak install --user https://shreyasajj.github.io/couchside/couchside.flatpakref
+flatpak install --user https://plasma-bigscreen-suite.github.io/couchside/couchside.flatpakref
 ```
 
 A **Couchside** tile appears on the Bigscreen home screen. Installed this way, the app
@@ -225,6 +225,23 @@ Settings → **Updates** shows this build's version and whether a newer one is p
 restarts Sendspin and the app. The **Sendspin** row shows the bundled Sendspin version
 and the newest on PyPI (checked at launch and daily); new Sendspin versions arrive as
 Couchside updates. Settings, the token and Sendspin's identity are kept.
+
+**Installed before December 2026?** The repository moved to the Plasma-Bigscreen-Suite
+organisation and its download site moved with it, from `shreyasajj.github.io/couchside` to
+`plasma-bigscreen-suite.github.io/couchside`. The old address is gone, so a TV installed
+from it no longer finds updates (Settings keeps saying "Up to date"). The app can't repair
+this itself: the sandbox only lets it ask Flatpak to update from the remote it was installed
+from, not change where that remote points. Run this once on the TV (a terminal or SSH), then
+update; the signing key is the same, and settings are kept:
+
+```bash
+flatpak remote-modify --user --url=https://plasma-bigscreen-suite.github.io/couchside/repo/ "$(flatpak info --user --show-origin io.github.shreyasajj.Couchside)"
+flatpak update --user -y io.github.shreyasajj.Couchside
+```
+
+(The remote is named `couchside` when installed from `couchside.flatpakref`, or
+`couchside-origin` when installed from the bundle; the command above finds the name.)
+From then on updates arrive in Settings again.
 
 Every change merged to `main` is published by the Release workflow
 (`.github/workflows/release.yml`): it builds the Flatpak, signs it with the key in the

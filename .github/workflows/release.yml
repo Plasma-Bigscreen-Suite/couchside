@@ -20,7 +20,7 @@ concurrency:
 
 env:
   APP_ID: io.github.shreyasajj.Couchside
-  REPO_URL: https://shreyasajj.github.io/couchside/repo/
+  REPO_URL: https://plasma-bigscreen-suite.github.io/couchside/repo/
 
 jobs:
   gate:
@@ -31,7 +31,7 @@ jobs:
       - id: check
         run: |
           if [ "${{ github.ref }}" != "refs/heads/main" ]; then echo "build=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-          published=$(curl -fsSL "https://shreyasajj.github.io/couchside/latest.json" \
+          published=$(curl -fsSL "https://plasma-bigscreen-suite.github.io/couchside/latest.json" \
             | python3 -c 'import json,sys; print(json.load(sys.stdin).get("commit",""))' 2>/dev/null || true)
           if [ "${{ github.event_name }}" = "schedule" ] && [ "$published" = "${{ github.sha }}" ]; then
             echo "main is already published"; echo "build=false" >> "$GITHUB_OUTPUT"
@@ -136,7 +136,7 @@ jobs:
           [Flatpak Repo]
           Title=Couchside
           Url=$REPO_URL
-          Homepage=https://github.com/shreyasajj/couchside
+          Homepage=https://github.com/Plasma-Bigscreen-Suite/couchside
           Comment=Music Assistant on your TV
           GPGKey=$GPGKEY
           EOT
@@ -154,7 +154,7 @@ jobs:
           cat > site/index.html <<'EOT'
           <!doctype html><meta charset="utf-8"><title>Couchside</title>
           <h1>Couchside</h1>
-          <p>Install on the TV: <code>flatpak install --user https://shreyasajj.github.io/couchside/couchside.flatpakref</code></p>
+          <p>Install on the TV: <code>flatpak install --user https://plasma-bigscreen-suite.github.io/couchside/couchside.flatpakref</code></p>
           EOT
           echo "{\"version\": \"0.7.${{ github.run_number }}\", \"commit\": \"${{ github.sha }}\"}" > site/latest.json
           touch site/.nojekyll
@@ -162,7 +162,7 @@ jobs:
         with:
           path: site
 
-  # The bundle on a rolling "latest" release: github.com/shreyasajj/couchside/releases/latest
+  # The bundle on a rolling "latest" release: github.com/Plasma-Bigscreen-Suite/couchside/releases/latest
   bundle:
     needs: [build, deploy]
     runs-on: ubuntu-24.04
@@ -177,7 +177,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          version=$(curl -fsSL https://shreyasajj.github.io/couchside/latest.json | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
+          version=$(curl -fsSL https://plasma-bigscreen-suite.github.io/couchside/latest.json | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
           gh release delete latest-build --cleanup-tag --yes 2>/dev/null || true
           gh release create latest-build Couchside-x86_64.flatpak Couchside-x86_64.flatpak.sha256 \
             --target "${{ github.sha }}" --latest --title "Couchside $version" \
