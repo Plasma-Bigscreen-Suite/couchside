@@ -254,6 +254,12 @@ is deployed to GitHub Pages. Dependabot bumps Sendspin and the other bundled pac
 release. The signing key's backup lives outside the repo (`~/.config/couchside-release/`
 on the owner's Mac); losing it means TVs must re-add the remote with a new key.
 
+The single-file bundle of the newest release is always at
+`https://github.com/Plasma-Bigscreen-Suite/couchside/releases/latest/download/Couchside-x86_64.flatpak`
+(install it with `flatpak install --user --bundle Couchside-x86_64.flatpak`; it then updates
+from the signed repo). An update that needs a new sandbox permission can't be installed from
+Settings: run `flatpak update --user io.github.shreyasajj.Couchside` on the TV once.
+
 **Sendspin speaker** settings: player name (how the TV appears in Music Assistant),
 audio output (Default or a device Sendspin reports) and sync delay (to line this TV up
 with other speakers). Changes restart the speaker within a couple of seconds.
