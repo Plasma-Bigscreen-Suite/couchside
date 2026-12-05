@@ -235,3 +235,166 @@ def test_lan_ip_never_loopback_when_a_lan_route_exists(monkeypatch):
     monkeypatch.setattr(gs.socket, "socket", FakeSock)
     assert gs.lan_ip("127.0.0.1") == "10.0.0.5"   # MA on this same box
     assert gs.lan_ip("192.168.30.3") == "10.0.0.5"
+
+
+def test_the_rate_limiter_forgets_its_oldest_keys():
+    from couchside.core.guest_server import RateLimiter
+    limiter = RateLimiter(clock=lambda: 0.0)
+    for n in range(5001):
+        assert limiter.allow(("search", n), burst=1, per=10)
+    assert len(limiter._buckets) == 4001
+    assert ("search", 0) not in limiter._buckets and ("search", 5000) in limiter._buckets
+    assert not limiter.allow(("search", 5000), burst=1, per=10)   # a recent key is still counted
+
+
+def test_loopback_and_no_network(monkeypatch):
+    import couchside.core.guest_server as gs
+    assert gs.is_loopback("127.0.0.1") and not gs.is_loopback("192.168.1.9")
+    assert not gs.is_loopback("tv.local")          # a host name is not an address
+
+    class NoRoute:
+        def __init__(self, *a):
+            self.closed = False
+
+        def connect(self, addr):
+            raise OSError(101, "Network is unreachable")
+
+        def close(self):
+            closed.append(self)
+    closed = []
+    monkeypatch.setattr(gs.socket, "socket", NoRoute)
+    assert gs.lan_ip("192.168.30.3") == "127.0.0.1"
+    assert len(closed) == 3                          # every probe socket is closed
+
+
+async def test_the_bare_address_only_says_to_scan_the_code(env):
+    r = await env.tc.get("/")
+    assert r.status == 200 and "Scan the QR code" in await r.text()
+    assert env.session.token not in await r.text()
+
+
+async def test_a_body_that_is_not_an_object_is_400(env):
+    r = await env.tc.post(env.base + "api/join", json=["deviceId", DEV])
+    assert r.status == 400 and (await r.json()) == {"error": "Bad request"}
+
+
+async def test_trouble_inside_music_assistant_is_503_not_a_crash(env):
+    await join(env)
+
+    def broken(qid):
+        raise RuntimeError("MA went away")
+    env.client.player_queues.get = broken
+
+    async def broken_items(qid, limit=500, offset=0):
+        raise RuntimeError("MA went away")
+    env.client.player_queues.get_queue_items = broken_items
+    r = await env.tc.get(env.base + "api/state", params={"deviceId": DEV})
+    assert r.status == 503 and "isn't connected" in (await r.json())["error"]
+
+
+async def test_a_search_music_assistant_fails_is_a_message_for_the_guest(env):
+    await join(env)
+
+    async def broken(q, media_types=None, limit=20):
+        raise RuntimeError("provider timeout")
+    env.client.music.search = broken
+    r = await env.tc.get(env.base + "api/search", params={"deviceId": DEV, "q": "love"})
+    assert r.status == 400 and "Search didn't work" in (await r.json())["error"]
+
+
+async def test_skip_boost_and_code_refuse_malformed_fields(env):
+    await join(env)
+    r = await env.tc.post(env.base + "api/skip", json={"deviceId": DEV, "currentItemId": 7})
+    assert r.status == 400 and "already changed" in (await r.json())["error"]
+    r = await env.tc.post(env.base + "api/boost", json={"deviceId": DEV, "itemId": "x" * 101})
+    assert r.status == 400 and (await r.json()) == {"error": "Bad request"}
+    r = await env.tc.post(env.base + "api/code", json={"deviceId": DEV, "code": 123456})
+    assert r.status == 400 and "code isn't right" in (await r.json())["error"]
+    assert env.client.players.calls == [] and env.client.player_queues.calls == []
+
+
+async def test_admin_actions_without_a_player_are_503(env):
+    await join(env)
+    env.session.guests[DEV].admin = True
+    r = await env.tc.post(env.base + "api/admin/shuffle", json={"deviceId": DEV, "on": True})
+    assert r.status == 503 and "isn't connected" in (await r.json())["error"]
+
+
+async def test_start_twice_listens_once_and_stop_hangs_up_the_phones(tmp_path):
+    import aiohttp
+    page = tmp_path / "p.html"
+    page.write_text("x")
+    port = _free_port()
+    session = GuestSession(GuestRules())
+    server = GuestServer(lambda: session, lambda: None, page_path=page, port=port)
+    await server.start()
+    runner = server._runner
+    await server.start()                           # already running: nothing new
+    assert server._runner is runner
+    async with aiohttp.ClientSession() as http:
+        ws = await http.ws_connect(f"http://127.0.0.1:{port}/g/{session.token}/api/ws")
+        await asyncio.sleep(0.05)
+        assert len(server._sockets) == 1
+        await server.stop()
+        msg = await asyncio.wait_for(ws.receive(), 2)
+        assert msg.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSING, aiohttp.WSMsgType.CLOSED)
+    assert not await _listening(port)
+
+
+async def test_a_phone_that_sends_too_much_is_dropped(env):
+    """The phone only listens. A frame over the size limit is a protocol error: the socket
+    ends and is forgotten."""
+    await join(env)
+    ws = await env.tc.ws_connect(env.base + "api/ws", params={"deviceId": DEV})
+    await asyncio.sleep(0.05)
+    assert len(env.server._sockets) == 1
+    await ws.send_str("hello")                     # ignored
+    await ws.send_str("x" * 5000)                  # over max_msg_size
+    for _ in range(100):
+        if not env.server._sockets:
+            break
+        await asyncio.sleep(0.02)
+    assert len(env.server._sockets) == 0
+    await ws.close()
+
+
+@pytest.fixture
+async def ma_images(env):
+    """A stand-in Music Assistant image proxy on 127.0.0.1; the guest server is told it is MA."""
+    from aiohttp import web
+
+    async def image(request):
+        kind = request.match_info["id"]
+        if kind == "missing":
+            return web.Response(status=404)
+        if kind == "svg":
+            return web.Response(body=b"<svg/>", content_type="image/svg+xml")
+        if kind == "page":
+            return web.Response(text="<html>", content_type="text/html")
+        if kind == "large":      # more than one read from the socket, under the limit
+            return web.Response(body=bytes(range(256)) * 2000, content_type="image/jpeg")
+        if kind == "huge":
+            return web.Response(body=b"\0" * (2 * 1024 * 1024 + 10), content_type="image/jpeg")
+        return web.Response(body=b"\x89PNG" + request.query["size"].encode(), content_type="image/png")
+    app = web.Application()
+    app.router.add_get("/imageproxy/{id}", image)
+    ma = TestServer(app)
+    await ma.start_server()
+    base = f"http://127.0.0.1:{ma.port}"
+    env.client.server_info.base_url = base
+    yield base
+    await ma.close()
+
+
+async def test_image_proxy_hands_on_ma_images_only(env, ma_images):
+    r = await env.tc.get(env.base + "api/img", params={"u": f"{ma_images}/imageproxy/cover1?size=512"})
+    assert r.status == 200 and await r.read() == b"\x89PNG512"
+    assert r.content_type == "image/png" and r.headers["X-Content-Type-Options"] == "nosniff"
+    r = await env.tc.get(env.base + "api/img", params={"u": f"{ma_images}/imageproxy/cover1"})
+    assert await r.read() == b"\x89PNG256"         # the default size
+    r = await env.tc.get(env.base + "api/img", params={"u": f"{ma_images}/imageproxy/large"})
+    assert r.status == 200 and await r.read() == bytes(range(256)) * 2000   # whole, not its first part
+    for kind, message in (("missing", "Image not available"), ("svg", "Image not available"),
+                          ("page", "Image not available"), ("huge", "Image too large")):
+        r = await env.tc.get(env.base + "api/img", params={"u": f"{ma_images}/imageproxy/{kind}"})
+        assert r.status == 502 and (await r.json()) == {"error": message}, kind
