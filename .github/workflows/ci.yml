@@ -217,6 +217,8 @@ jobs:
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: site
+          # a day by default: long enough to re-run a failed deploy
+          retention-days: 7
 
   # Tags vX.Y.Z and creates the GitHub release with Couchside-x86_64.flatpak attached.
   publish:
@@ -262,3 +264,19 @@ jobs:
         id: deployment
         if: steps.tagged.outputs.deploy == 'true'
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      # Pages serves from a CDN that may lag (cache lifetime 10 minutes): wait for this version,
+      # then check that the remote TVs add and the feed the app reads name this site.
+      - name: Check what TVs will see
+        if: steps.tagged.outputs.deploy == 'true'
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          seen=""
+          for attempt in $(seq 1 40); do
+            if curl -fsSL "$SITE_URL/latest.json" | grep -qF "\"version\": \"$VERSION\""; then seen=yes; break; fi
+            echo "attempt $attempt: $VERSION is not published yet"; sleep 15
+          done
+          test -n "$seen" || { echo "::error::$SITE_URL/latest.json does not show $VERSION"; exit 1; }
+          curl -fsSL "$SITE_URL/couchside.flatpakrepo" | grep -qx "Url=$REPO_URL"
+          curl -fsSL "$SITE_URL/couchside.flatpakref" | grep -qx "Url=$REPO_URL"
+          curl -fsSI "${REPO_URL}summary.sig" > /dev/null

@@ -138,3 +138,13 @@ def test_the_build_check_is_stamped_like_a_release():
     assert 'stamp-release.py 0.0.0 "$GITHUB_SHA" "$(date -u +%F)" "$SITE_URL/latest.json"' in check
     assert check.index("stamp-release.py") < check.index("flatpak-builder --user")   # before the build
     assert "build_info()" in check and '"$SITE_URL/latest.json"' in check
+
+
+def test_the_published_site_is_checked_after_the_deploy():
+    wf = (ROOT / ".github/workflows/ci.yml").read_text()
+    deploy = wf.split("\n  deploy:\n")[1]
+    assert deploy.index("deploy-pages@") < deploy.index("Check what TVs will see")
+    assert '"$SITE_URL/latest.json"' in deploy and 'grep -qx "Url=$REPO_URL"' in deploy
+    assert '"${REPO_URL}summary.sig"' in deploy
+    build = wf.split("\n  build:\n")[1].split("\n  publish:\n")[0]
+    assert "retention-days: 7" in build.split("upload-pages-artifact@")[1]
