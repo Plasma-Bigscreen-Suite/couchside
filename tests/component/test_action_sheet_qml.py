@@ -9,8 +9,8 @@ pytest.importorskip("PySide6.QtQuick")
 from PySide6.QtCore import QCoreApplication, QUrl
 from PySide6.QtQuick import QQuickView
 
-QML_DIR = Path(__file__).parents[1] / "src/couchside/ui/qml"
-HARNESS = Path(__file__).parent / "qml/SheetHarness.qml"
+QML_DIR = Path(__file__).parents[2] / "src/couchside/ui/qml"
+HARNESS = Path(__file__).parents[1] / "qml/SheetHarness.qml"
 
 
 def pump(seconds=0.05):

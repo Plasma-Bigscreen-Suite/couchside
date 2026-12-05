@@ -3,7 +3,7 @@ import pytest
 from couchside.core import admin_actions as aa
 from couchside.core.guest_actions import boost, skip
 from couchside.core.guests import GuestError
-from tests.test_guest_actions import Q, item, setup
+from tests.unit.test_guest_actions import Q, item, setup
 
 
 class Host:

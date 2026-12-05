@@ -10,7 +10,7 @@ from PySide6.QtCore import QCoreApplication, QMetaObject, Qt, QUrl
 from PySide6.QtQuick import QQuickView
 from PySide6.QtTest import QTest
 
-HARNESS = Path(__file__).parent / "qml/TopBarHarness.qml"
+HARNESS = Path(__file__).parents[1] / "qml/TopBarHarness.qml"
 
 
 def pump(seconds=0.05):

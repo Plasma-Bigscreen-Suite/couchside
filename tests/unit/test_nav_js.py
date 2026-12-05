@@ -6,7 +6,7 @@ import pytest
 
 QtQml = pytest.importorskip("PySide6.QtQml")
 
-JS = Path(__file__).parents[1] / "src/couchside/ui/qml/nav.js"
+JS = Path(__file__).parents[2] / "src/couchside/ui/qml/nav.js"
 
 
 @pytest.fixture

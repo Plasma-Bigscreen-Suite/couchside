@@ -2,7 +2,7 @@ import QtQuick
 
 // A stand-in for the controller (`app`) so one screen or control can be tested on its own:
 // plain properties a test sets, and every call recorded in `calls` as [name, args...].
-// tests/test_components_qml.py checks this covers everything the QML uses.
+// tests/component/test_components_qml.py checks this covers everything the QML uses.
 QtObject {
     id: fake
     property var calls: []

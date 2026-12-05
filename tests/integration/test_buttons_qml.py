@@ -18,11 +18,11 @@ from PySide6.QtQuick import QQuickView
 from PySide6.QtTest import QTest
 
 from couchside.core.health import Problem
+from tests.component.test_components_qml import BAD
 from tests.conftest import settle, until
 from tests.fake_ma import KITCHEN, TV
-from tests.test_components_qml import BAD
 
-SHELL = Path(__file__).parents[1] / "src/couchside/ui/qml/Shell.qml"
+SHELL = Path(__file__).parents[2] / "src/couchside/ui/qml/Shell.qml"
 SECTIONS = ["Music Assistant", "Guest mode", "This speaker", "Visualizer", "Lyrics", "Look", "Updates"]
 
 

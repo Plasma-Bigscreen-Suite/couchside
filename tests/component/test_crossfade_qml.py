@@ -10,7 +10,7 @@ from PySide6.QtCore import QCoreApplication, QUrl
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtQml import QQmlComponent, QQmlEngine
 
-QML = Path(__file__).parents[1] / "src/couchside/ui/qml/CrossfadeImage.qml"
+QML = Path(__file__).parents[2] / "src/couchside/ui/qml/CrossfadeImage.qml"
 
 
 def png(path: Path, colour: str) -> str:

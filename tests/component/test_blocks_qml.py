@@ -10,7 +10,7 @@ from PySide6.QtCore import QCoreApplication, Qt, QUrl
 from PySide6.QtQuick import QQuickView
 from PySide6.QtTest import QTest
 
-HARNESS = Path(__file__).parent / "qml/BlocksHarness.qml"
+HARNESS = Path(__file__).parents[1] / "qml/BlocksHarness.qml"
 
 
 def pump(seconds=0.2):
@@ -60,7 +60,7 @@ def test_every_icon_the_pages_use_has_a_shape(view):
         paths = paths.toVariant()
     used = set()
     import re
-    for qml in (Path(__file__).parents[1] / "src/couchside/ui/qml").glob("*.qml"):
+    for qml in (Path(__file__).parents[2] / "src/couchside/ui/qml").glob("*.qml"):
         text = qml.read_text()
         for line in text.splitlines():
             if re.search(r"^\s*(iconName|name):", line) and "Kirigami" not in line:

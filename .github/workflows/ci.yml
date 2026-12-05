@@ -1,72 +1,69 @@
+# CI on every push and pull request; every push to main that passes CI is released as vX.Y.Z:
+# a signed Flatpak on the GitHub release and in the OSTree repo on GitHub Pages that TVs update
+# from. Keep the job id `report`: the required status check is `report / CI passed`.
 name: CI
 
 on:
-  pull_request:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
-permissions:
-  contents: read
-
+# Pushes to the default branch share one group and never cancel each other, so releases are made
+# in order; pull requests get a group per ref and cancel older runs.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.event_name == 'push' && 'release' || format('ci-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
+
+permissions: {}
+
+env:
+  APP_ID: io.github.shreyasajj.Couchside
+  # Where the Pages site of this repository is served. Installed TVs keep this address in their
+  # Flatpak remote and every build carries SITE_URL/latest.json (flatpak/stamp-release.py), so a
+  # change here cuts existing installs off from updates.
+  SITE_URL: https://plasma-bigscreen-suite.github.io/couchside
+  REPO_URL: https://plasma-bigscreen-suite.github.io/couchside/repo/
 
 jobs:
-  lint:
-    name: lint
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.13"
-          cache: pip
-      - name: Qt runtime libraries (qmllint)
-        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
-      - name: Install
-        run: python -m pip install ruff==0.17.5 'PySide6-Essentials>=6.8'
-      - name: Python (ruff)
-        run: ruff check --output-format=github src tests flatpak scripts
-      - name: QML (qmllint)
-        run: python scripts/lint-qml.py
-      - name: Shell scripts (shellcheck)
-        run: shellcheck scripts/*.sh
+  # Coverage is measured over the Python sources only: coverage.py cannot see the QML and
+  # JavaScript under src/couchside/ui/qml. The QML tests (tests/component/*_qml.py,
+  # tests/integration/test_shell_qml.py, test_buttons_qml.py) and the JS-helper tests
+  # (tests/unit/test_*_js.py) check that code's behaviour, without a coverage number.
+  ci:
+    permissions:
+      contents: read
+    uses: shreyasajj/ci/.github/workflows/python.yml@latest
+    with:
+      install: pip install -e ".[test,lint]"
+      # What PySide6 needs to run headless, a private session bus for the D-Bus tests
+      # (tests/conftest.py starts dbus-daemon), and shellcheck for the lint job.
+      apt-packages: libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 dbus-daemon shellcheck
+      # COUCHSIDE_NO_SKIPS: a test that skips (the QML tests without QtQuick, the D-Bus tests
+      # without dbus-daemon) fails the run.
+      env: |
+        QT_QPA_PLATFORM=offscreen
+        COUCHSIDE_NO_SKIPS=1
+      source: src/couchside
+      unit: tests/unit
+      component: tests/component
+      integration: tests/integration
+      lint: |
+        ruff check: ruff check --output-format=github src tests flatpak scripts
+        qmllint: python scripts/lint-qml.py
+        shellcheck: shellcheck scripts/*.sh
 
-  tests:
-    name: tests
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.13"
-          cache: pip
-      - name: Qt runtime libraries (offscreen QML tests)
-        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
-      - name: Install
-        run: python -m pip install -e '.[test]'
-      # COUCHSIDE_NO_SKIPS: a test that skips (e.g. the QML tests without QtQuick) fails the run
-      - name: Unit tests
-        run: python -m pytest -q --ignore=tests/test_flows.py --ignore=tests/test_components_qml.py --ignore=tests/test_buttons_qml.py
-        env: { COUCHSIDE_NO_SKIPS: "1" }
-      - name: Full-path tests (the app on a fake Music Assistant)
-        run: python -m pytest -q tests/test_flows.py
-        env: { COUCHSIDE_NO_SKIPS: "1" }
-      - name: Screen tests (each screen, good and bad paths)
-        run: python -m pytest -q tests/test_components_qml.py
-        env: { COUCHSIDE_NO_SKIPS: "1" }
-      - name: Button tests (every button on every screen)
-        run: python -m pytest -q tests/test_buttons_qml.py
-        env: { COUCHSIDE_NO_SKIPS: "1" }
-
+  # The Flatpak builds from the pinned dependencies and the app imports inside the sandbox.
   flatpak:
-    name: flatpak
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install flatpak-builder
         run: |
           sudo apt-get update
@@ -78,7 +75,186 @@ jobs:
       - name: Build the Flatpak
         run: |
           flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse \
-            --force-clean --repo=repo build-dir flatpak/io.github.shreyasajj.Couchside.yml
+            --force-clean --repo=repo build-dir "flatpak/$APP_ID.yml"
       - name: Check the app imports inside the sandbox
         run: |
           flatpak build build-dir python3 -c "import couchside.ui.app, couchside.sendspin.runner, sendspin.cli, music_assistant_client; print('imports ok')"
+
+  report:
+    needs: [ci, flatpak]
+    if: always()
+    permissions:
+      contents: read
+      actions: read
+    uses: shreyasajj/ci/.github/workflows/report.yml@latest
+    with:
+      needs: ${{ toJSON(needs) }}
+      gates: combined=100
+
+  version:
+    needs: report
+    if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+    permissions:
+      contents: read
+    uses: shreyasajj/ci/.github/workflows/next-version.yml@latest
+    with:
+      # The first vX.Y.Z tag. Builds so far were numbered 0.7.<run number> (the last one 0.7.27)
+      # and the AppStream metadata already announced 0.9.0. The app offers an update when the
+      # feed's version is higher than its own, so the first tagged release must be above both.
+      initial-version: "0.10.0"
+
+  # The signed Flatpak: the bundle for the GitHub release, and the OSTree repo with its
+  # .flatpakrepo, .flatpakref and latest.json for GitHub Pages.
+  build:
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Flatpak tools and the SDK
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder ostree
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub org.kde.Sdk//6.11 org.kde.Platform//6.11 io.qt.PySide.BaseApp//6.11
+      - name: Python dependencies (pinned files for the offline build)
+        run: flatpak run --share=network --filesystem="$PWD" --command=python3 org.kde.Sdk//6.11 flatpak/gen-python-deps.py
+      # The version goes into the built files only (build_info.json, the AppStream release
+      # entry); it is never committed.
+      - name: Stamp the version
+        run: python3 flatpak/stamp-release.py "$VERSION" "$GITHUB_SHA" "$(date -u +%F)" "$SITE_URL/latest.json"
+      - name: Import the signing key
+        env:
+          FLATPAK_GPG_PRIVATE_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}
+        run: |
+          test -n "$FLATPAK_GPG_PRIVATE_KEY" || { echo "signing key secret missing"; exit 1; }
+          echo "$FLATPAK_GPG_PRIVATE_KEY" | gpg --batch --import
+          KEY_ID=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr/{print $10; exit}')
+          test -n "$KEY_ID"
+          echo "KEY_ID=$KEY_ID" >> "$GITHUB_ENV"
+      - name: Build
+        run: |
+          flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse \
+            --force-clean build-dir "flatpak/$APP_ID.yml"
+      - name: Export the app (no Debug or Locale extensions) and sign the repo
+        run: |
+          # flatpak-builder's own export rules: debug info and locales stay out of the app
+          flatpak build-export --gpg-sign="$KEY_ID" --exclude=/lib/debug/* --include=/lib/debug/app \
+            --exclude=/share/runtime/locale/*/* repo build-dir master
+          flatpak build-update-repo --gpg-sign="$KEY_ID" --title=Couchside --default-branch=master --prune repo
+          refs=$(ostree --repo=repo refs)
+          echo "$refs"
+          echo "$refs" | grep -qx "app/$APP_ID/x86_64/master"
+          if echo "$refs" | grep -E '\.(Debug|Locale|Sources)/'; then echo "extension refs in the repo"; exit 1; fi
+          if ostree --repo=repo ls -R "app/$APP_ID/x86_64/master" /files/lib/debug 2>/dev/null | grep -q '\.debug$'; then
+            echo "debug info in the app"; exit 1
+          fi
+          test -s repo/summary.sig
+      - name: Single-file bundle
+        # One download instead of thousands of repo objects (GitHub Pages rate-limits
+        # those, e.g. for CI runners). It carries the signing key and the repo URL, so a
+        # TV installed from it still updates from the signed repo.
+        run: |
+          gpg --export "$KEY_ID" > couchside.gpg
+          flatpak build-bundle --gpg-sign="$KEY_ID" --gpg-keys=couchside.gpg --repo-url="$REPO_URL" \
+            --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+            repo Couchside-x86_64.flatpak "$APP_ID" master
+          test -s Couchside-x86_64.flatpak
+          sha256sum Couchside-x86_64.flatpak > Couchside-x86_64.flatpak.sha256
+      - name: Upload the bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-flatpak
+          path: |
+            Couchside-x86_64.flatpak
+            Couchside-x86_64.flatpak.sha256
+          if-no-files-found: error
+          retention-days: 7
+      - name: Site (repo, .flatpakrepo, .flatpakref, latest.json)
+        run: |
+          GPGKEY=$(gpg --export "$KEY_ID" | base64 -w0)
+          mkdir -p site
+          mv repo site/repo
+          cat > site/couchside.flatpakrepo <<EOT
+          [Flatpak Repo]
+          Title=Couchside
+          Url=$REPO_URL
+          Homepage=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY
+          Comment=Music Assistant on your TV
+          GPGKey=$GPGKEY
+          EOT
+          cat > site/couchside.flatpakref <<EOT
+          [Flatpak Ref]
+          Name=$APP_ID
+          Branch=master
+          Title=Couchside
+          Url=$REPO_URL
+          SuggestRemoteName=couchside
+          RuntimeRepo=https://dl.flathub.org/repo/flathub.flatpakrepo
+          IsRuntime=false
+          GPGKey=$GPGKEY
+          EOT
+          cat > site/index.html <<EOT
+          <!doctype html><meta charset="utf-8"><title>Couchside</title>
+          <h1>Couchside</h1>
+          <p>Install on the TV: <code>flatpak install --user $SITE_URL/couchside.flatpakref</code></p>
+          EOT
+          echo "{\"version\": \"$VERSION\", \"commit\": \"$GITHUB_SHA\"}" > site/latest.json
+          touch site/.nojekyll
+      - name: Upload the site
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site
+
+  # Tags vX.Y.Z and creates the GitHub release with Couchside-x86_64.flatpak attached.
+  publish:
+    needs: [version, build]
+    if: needs.version.outputs.release == 'true'
+    permissions:
+      contents: write
+    uses: shreyasajj/ci/.github/workflows/publish.yml@latest
+    with:
+      version: ${{ needs.version.outputs.version }}
+      tag: ${{ needs.version.outputs.tag }}
+      notes: ${{ needs.version.outputs.notes }}
+
+  # The signed repo goes live on GitHub Pages: from here TVs see the update. Only for a
+  # release of the default branch (`version` runs for nothing else), and only when publish
+  # tagged this commit: it stops without a tag when a newer commit is already on main, and
+  # that commit's own run deploys.
+  deploy:
+    needs: [version, build, publish]
+    if: needs.version.outputs.release == 'true' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Check that this commit was tagged
+        id: tagged
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          tagged=$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/$TAG" "refs/tags/$TAG^{}" | cut -f1)
+          if grep -qx "$GITHUB_SHA" <<< "$tagged"; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::$TAG is not at this commit; a newer run publishes the site"
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Deploy to GitHub Pages
+        id: deployment
+        if: steps.tagged.outputs.deploy == 'true'
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

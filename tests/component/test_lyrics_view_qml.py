@@ -9,7 +9,7 @@ pytest.importorskip("PySide6.QtQuick")
 from PySide6.QtCore import QCoreApplication, QUrl
 from PySide6.QtQuick import QQuickView
 
-QML = Path(__file__).parents[1] / "src/couchside/ui/qml/LyricsView.qml"
+QML = Path(__file__).parents[2] / "src/couchside/ui/qml/LyricsView.qml"
 LONG = ("ਨੀ ਬੋਤਲੇ Azul ਦੀਏ ਨਖਰਾ ਆ ਜਿਵੇਂ Don Julio forty two and the night keeps going on and on "
         "until the morning light comes back around again")
 

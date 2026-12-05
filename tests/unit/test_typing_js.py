@@ -6,7 +6,7 @@ import pytest
 
 QtQml = pytest.importorskip("PySide6.QtQml")
 
-JS = Path(__file__).parents[1] / "src/couchside/ui/qml/typing.js"
+JS = Path(__file__).parents[2] / "src/couchside/ui/qml/typing.js"
 SHIFT, CTRL, ALT, META = 0x02000000, 0x04000000, 0x08000000, 0x10000000
 
 
@@ -38,5 +38,5 @@ def test_controls_and_shortcuts_are_not(typed):
 
 
 def test_js_helpers_are_packaged():
-    text = (Path(__file__).parents[1] / "pyproject.toml").read_text()
+    text = (Path(__file__).parents[2] / "pyproject.toml").read_text()
     assert '"qml/*.js"' in text

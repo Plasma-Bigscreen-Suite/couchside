@@ -17,7 +17,7 @@ from PySide6.QtTest import QTest
 from couchside.core.playback import NowPlaying
 from couchside.core.settings import AppSettings
 
-SHELL = Path(__file__).parents[1] / "src/couchside/ui/qml/Shell.qml"
+SHELL = Path(__file__).parents[2] / "src/couchside/ui/qml/Shell.qml"
 SCREENS = ["now", "search", "queue", "visualizer", "speakers", "guests", "settings", "logs"]
 BAD = re.compile(r"ReferenceError|TypeError|is not defined|Unable to assign|Cannot assign|"
                  r"non-existent property|is not a type|Binding loop|Cannot read property|Cannot call")

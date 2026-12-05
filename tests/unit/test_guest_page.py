@@ -1,7 +1,7 @@
 import re
 from pathlib import Path
 
-PAGE = Path(__file__).parents[1] / "src/couchside/web/guest.html"
+PAGE = Path(__file__).parents[2] / "src/couchside/web/guest.html"
 
 
 def test_page_is_self_contained():
@@ -23,7 +23,7 @@ def test_page_never_renders_server_text_as_html():
 
 
 def test_page_is_packaged():
-    text = (Path(__file__).parents[1] / "pyproject.toml").read_text()
+    text = (Path(__file__).parents[2] / "pyproject.toml").read_text()
     assert "web/*.html" in text
 
 

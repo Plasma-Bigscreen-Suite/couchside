@@ -243,13 +243,16 @@ flatpak update --user -y io.github.shreyasajj.Couchside
 `couchside-origin` when installed from the bundle; the command above finds the name.)
 From then on updates arrive in Settings again.
 
-Every change merged to `main` is published by the Release workflow
-(`.github/workflows/release.yml`): it builds the Flatpak, signs it with the key in the
-`FLATPAK_GPG_PRIVATE_KEY` secret and deploys the repo to GitHub Pages. Dependabot bumps
-Sendspin and the other bundled packages in `flatpak/requirements.txt`; those PRs merge
-themselves when CI passes, which publishes a release. The signing key's backup lives
-outside the repo (`~/.config/couchside-release/` on the owner's Mac); losing it means
-TVs must re-add the remote with a new key.
+Every change merged to `main` that passes CI is released by the CI workflow
+(`.github/workflows/ci.yml`, built on the shared workflows of
+[shreyasajj/ci](https://github.com/shreyasajj/ci)): the next version comes from the
+commit messages since the last `vX.Y.Z` tag (`feat:` a minor, anything else a patch), the
+Flatpak is built with that version, signed with the key in the `FLATPAK_GPG_PRIVATE_KEY`
+secret, attached to the GitHub release as `Couchside-x86_64.flatpak`, and the signed repo
+is deployed to GitHub Pages. Dependabot bumps Sendspin and the other bundled packages in
+`flatpak/requirements.txt`; those PRs merge themselves when CI passes, which publishes a
+release. The signing key's backup lives outside the repo (`~/.config/couchside-release/`
+on the owner's Mac); losing it means TVs must re-add the remote with a new key.
 
 **Sendspin speaker** settings: player name (how the TV appears in Music Assistant),
 audio output (Default or a device Sendspin reports) and sync delay (to line this TV up
@@ -259,27 +262,33 @@ with other speakers). Changes restart the speaker within a couple of seconds.
 
 `flatpak run io.github.shreyasajj.Couchside --screen=queue` starts on a screen (`now`,
 `search`, `queue`, `visualizer`, `speakers`, `guests`, `settings`, `logs`).
-`COUCHSIDE_SHOTS=<dir> pytest tests/test_shell_qml.py` loads the whole UI offscreen and
+`COUCHSIDE_SHOTS=<dir> pytest tests/integration/test_shell_qml.py` loads the whole UI offscreen and
 saves a picture of every screen (blur and glow effects don't draw offscreen). The design
 mockup the look follows is in `docs/design/`.
 
-- **Unit tests** (any machine; PySide6-Essentials comes with the `test` extra for the
-  controller tests):
-  `python3 -m venv .venv && .venv/bin/pip install -e '.[test]' && .venv/bin/pytest`
+- **Tests** (any machine; PySide6-Essentials comes with the `test` extra):
+  `python3 -m venv .venv && .venv/bin/pip install -e '.[test]' && QT_QPA_PLATFORM=offscreen .venv/bin/pytest`.
+  Three levels, each its own CI job; together they must cover every line of
+  `src/couchside` (QML and JavaScript can't be measured; their tests check behaviour):
+  `tests/unit` (the Qt-free logic, the JS helpers, the release stamp), `tests/component`
+  (the controller, the UI control endpoint, the guest and admin servers, each screen on a
+  stand-in controller) and `tests/integration` (the whole app on a fake Music Assistant,
+  the real UI, the D-Bus endpoints on a real bus). The run starts a session bus of its own
+  (`dbus-daemon`, see `tests/conftest.py`) and never talks to the desktop's.
   - `tests/fake_ma.py` is a small Music Assistant (players, queues, a music catalogue,
     events) that the real connection and controller run on; the `house` fixture in
     `tests/conftest.py` connects the app to it.
-  - `tests/test_flows.py`: whole journeys on it — playback controls, search and play,
+  - `tests/integration/test_flows.py`: whole journeys on it — playback controls, search and play,
     the queue, speakers and groups, crossfade, losing the server, settings kept across
     a restart, and guest mode from a phone over HTTP (join, add, boost, skip, admin code,
     admin powers, limits).
-  - `tests/test_components_qml.py`: each screen on its own with a stand-in controller
+  - `tests/component/test_components_qml.py`: each screen on its own with a stand-in controller
     (`tests/qml/FakeApp.qml`) that records calls; good paths and bad ones (empty, odd or
     vanishing data). It also checks every `app.x` the QML uses exists on the controller.
-  - `tests/test_buttons_qml.py`: every button on every screen pressed with OK in the
+  - `tests/integration/test_buttons_qml.py`: every button on every screen pressed with OK in the
     real UI, and its effect checked. A new button fails the test until it gets a check
     in `BUTTONS`.
-- **Lint** (CI's `lint` check; a pull request can't merge while it fails):
+- **Lint** (CI's lint job; a pull request can't merge while it fails):
   `.venv/bin/pip install -e '.[lint]'`, then `ruff check src tests flatpak scripts`
   (`--fix` repairs what it can), `python scripts/lint-qml.py` (qmllint on every screen) and
   `shellcheck scripts/*.sh`. The rules are in `pyproject.toml` under `[tool.ruff]`, each

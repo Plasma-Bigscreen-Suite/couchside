@@ -5,8 +5,8 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from couchside.core.guest_server import GuestServer
 from couchside.core.guests import GuestRules, GuestSession
-from tests.test_admin_actions import Host
-from tests.test_guest_actions import FakeMusic, FakePlayers, FakeQueues, item
+from tests.unit.test_admin_actions import Host
+from tests.unit.test_guest_actions import FakeMusic, FakePlayers, FakeQueues, item
 
 DEV, OTHER = "device-abcdef12", "device-other123"
 ADMIN_ROUTES = [("queue", {"itemId": "next", "action": "remove"}), ("shuffle", {"on": True}),

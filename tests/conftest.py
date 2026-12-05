@@ -1,6 +1,8 @@
 import asyncio
 import os
+import shutil
 import socket
+import subprocess
 import time
 from types import SimpleNamespace as NS
 
@@ -16,6 +18,31 @@ def pytest_sessionfinish(session, exitstatus):
         reporter.write_line(f"{len(skipped)} test(s) skipped; COUCHSIDE_NO_SKIPS makes that a failure",
                             red=True)
         session.exitstatus = 1
+
+
+@pytest.fixture(scope="session", autouse=True)
+def private_bus():
+    """A session bus of its own for the whole run (as `dbus-run-session` gives): the app's
+    D-Bus code is tested for real, and no test ever reaches the desktop's bus. Without
+    dbus-daemon the address points nowhere; the tests that need the bus skip."""
+    daemon = shutil.which("dbus-daemon")
+    saved = os.environ.get("DBUS_SESSION_BUS_ADDRESS")
+    proc = None
+    if daemon:
+        proc = subprocess.Popen([daemon, "--session", "--nofork", "--print-address=1"],
+                                stdout=subprocess.PIPE, text=True)
+        address = proc.stdout.readline().strip()
+    else:
+        address = "unix:path=/nonexistent/couchside-tests"
+    os.environ["DBUS_SESSION_BUS_ADDRESS"] = address
+    yield address if proc else None
+    if proc:
+        proc.terminate()
+        proc.wait(5)
+    if saved is None:
+        os.environ.pop("DBUS_SESSION_BUS_ADDRESS", None)
+    else:
+        os.environ["DBUS_SESSION_BUS_ADDRESS"] = saved
 
 
 @pytest.fixture(scope="session")

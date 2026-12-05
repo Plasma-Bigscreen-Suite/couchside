@@ -25,7 +25,7 @@ from PySide6.QtQml import QQmlComponent
 from PySide6.QtQuick import QQuickView
 from PySide6.QtTest import QTest
 
-HERE = Path(__file__).parent
+HERE = Path(__file__).parents[1]
 QML = HERE.parent / "src/couchside/ui/qml"
 BAD = re.compile(r"ReferenceError|TypeError|is not defined|Unable to assign|Cannot assign|"
                  r"non-existent property|is not a type|Binding loop|Cannot read property|Cannot call|"

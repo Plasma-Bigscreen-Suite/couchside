@@ -1,18 +1,37 @@
+# Weekly grouped updates of the packages the Flatpak bundles and of the pinned GitHub Actions
+# (the shreyasajj/ci workflows are used at @latest and need no updates). Every update is
+# auto-merged once CI passes (.github/workflows/automerge.yml).
 version: 2
 updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # Wait a week before proposing a new release; security updates are not delayed.
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: fix(deps)
+
   # What the Flatpak bundles (Sendspin, MA client, …): a pip-compile lock, so Dependabot
   # re-resolves the whole tree. The only pip entry: a root entry also picked up flatpak/
   # and opened duplicate PRs (pyproject.toml uses minimum versions only).
   - package-ecosystem: pip
     directory: /flatpak
     schedule:
-      interval: daily
-    open-pull-requests-limit: 5
+      interval: weekly
+    # Wait a week before proposing a new release; security updates are not delayed.
+    cooldown:
+      default-days: 7
+    groups:
+      pip:
+        patterns: ["*"]
     ignore:
       # Sendspin pins it (`aiosendspin~=X.Y.Z`); bumped alone it can't install (#14, #15).
       # It moves when a Sendspin update re-resolves the lock.
       - dependency-name: aiosendspin
-  - package-ecosystem: github-actions
-    directory: /
-    schedule:
-      interval: weekly
+    commit-message:
+      prefix: fix(deps)

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).parents[1]
+ROOT = Path(__file__).parents[2]
 spec = importlib.util.spec_from_file_location("stamp_release", ROOT / "flatpak/stamp-release.py")
 stamp_release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(stamp_release)
@@ -35,7 +35,7 @@ def test_the_feed_and_the_repo_are_on_the_site_that_is_published():
     with it: the old user site answers 404, so a build stamped with it never sees an update."""
     feed = stamp_release.FEED
     assert feed == f"{SITE}/latest.json"
-    wf = (ROOT / ".github/workflows/release.yml").read_text()
+    wf = (ROOT / ".github/workflows/ci.yml").read_text()
     assert f"REPO_URL: {SITE}/repo/" in wf                 # the remote the TVs pull from
     assert f"{SITE}/couchside.flatpakref" in (ROOT / "README.md").read_text()
     for path in [*(ROOT / ".github").rglob("*.yml"), *(ROOT / "flatpak").glob("*.*"),
@@ -67,7 +67,7 @@ def test_stamp_refuses_bad_input(tmp_path):
 
 
 def test_release_workflow_signs_and_publishes_only_the_app():
-    wf = (ROOT / ".github/workflows/release.yml").read_text()
+    wf = (ROOT / ".github/workflows/ci.yml").read_text()
     assert "--gpg-sign" in wf and "FLATPAK_GPG_PRIVATE_KEY" in wf
     assert "build-export" in wf and "Debug" in wf  # refuses a repo with debug refs
     assert "summary.sig" in wf  # refuses an unsigned repo
@@ -80,16 +80,29 @@ def test_build_info_is_packaged():
 
 
 def test_release_checks_refs_by_name_and_ships_no_debug_files():
-    wf = (ROOT / ".github/workflows/release.yml").read_text()
+    wf = (ROOT / ".github/workflows/ci.yml").read_text()
     assert 'grep -qx "app/$APP_ID/x86_64/master"' in wf    # appstream refs are expected too
     assert "--exclude=/lib/debug/*" in wf                   # flatpak-builder's own export rule
     assert "/files/lib/debug" in wf                         # and a check that none slipped in
 
 
-def test_release_also_runs_daily_for_merges_github_doesnt_trigger():
-    wf = (ROOT / ".github/workflows/release.yml").read_text()
-    assert "schedule:" in wf and "cron:" in wf
-    assert "needs.gate.outputs.build" in wf  # skips when main is already published
+def test_release_follows_the_tests_and_needs_no_daily_run():
+    """Dependabot's merges are made with the GitHub App's token, so they start this workflow
+    like any other push to main; the daily run that used to catch them is gone."""
+    wf = (ROOT / ".github/workflows/ci.yml").read_text()
+    assert "schedule:" not in wf
+    assert "needs: [ci, flatpak]" in wf                              # the report waits for both
+    assert "needs.version.outputs.release == 'true'" in wf           # build, publish, deploy
+    assert 'initial-version: "0.10.0"' in wf                         # above 0.7.N and 0.9.0
+    automerge = (ROOT / ".github/workflows/automerge.yml").read_text()
+    assert "CI_APP_ID" in automerge and "CI_APP_PRIVATE_KEY" in automerge
+
+
+def test_the_release_is_stamped_with_the_site_it_is_published_on():
+    wf = (ROOT / ".github/workflows/ci.yml").read_text()
+    assert f"SITE_URL: {SITE}\n" in wf
+    assert 'stamp-release.py "$VERSION" "$GITHUB_SHA" "$(date -u +%F)" "$SITE_URL/latest.json"' in wf
+    assert "name: release-flatpak" in wf and "Couchside-x86_64.flatpak" in wf
 
 
 def test_every_bundled_package_is_pinned():

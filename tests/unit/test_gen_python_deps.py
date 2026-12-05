@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).parents[1]
+ROOT = Path(__file__).parents[2]
 spec = importlib.util.spec_from_file_location("gen_python_deps", ROOT / "flatpak/gen-python-deps.py")
 gen = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gen)
