@@ -20,8 +20,23 @@ def pytest_sessionfinish(session, exitstatus):
         session.exitstatus = 1
 
 
+PRIVATE_BUS_CONFIG = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=/tmp</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+"""
+
+
 @pytest.fixture(scope="session", autouse=True)
-def private_bus():
+def private_bus(tmp_path_factory):
     """A session bus of its own for the whole run (as `dbus-run-session` gives): the app's
     D-Bus code is tested for real, and no test ever reaches the desktop's bus. Without
     dbus-daemon the address points nowhere; the tests that need the bus skip."""
@@ -29,7 +44,11 @@ def private_bus():
     saved = os.environ.get("DBUS_SESSION_BUS_ADDRESS")
     proc = None
     if daemon:
-        proc = subprocess.Popen([daemon, "--session", "--nofork", "--print-address=1"],
+        # No service directories: nothing installed on the machine (the real portals) is
+        # started on this bus; the tests put their own stand-ins on it.
+        config = tmp_path_factory.mktemp("bus") / "session.conf"
+        config.write_text(PRIVATE_BUS_CONFIG)
+        proc = subprocess.Popen([daemon, f"--config-file={config}", "--nofork", "--print-address=1"],
                                 stdout=subprocess.PIPE, text=True)
         address = proc.stdout.readline().strip()
     else:

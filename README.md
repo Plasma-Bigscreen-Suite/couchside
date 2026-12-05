@@ -288,6 +288,9 @@ mockup the look follows is in `docs/design/`.
   - `tests/integration/test_buttons_qml.py`: every button on every screen pressed with OK in the
     real UI, and its effect checked. A new button fails the test until it gets a check
     in `BUTTONS`.
+  - `tests/integration/test_app.py`: the `couchside` command itself as a process of its own
+    (one instance at a time, a whole run from start to quit); the coverage of such processes
+    counts too (`[tool.coverage.run] patch` in `pyproject.toml`).
 - **Lint** (CI's lint job; a pull request can't merge while it fails):
   `.venv/bin/pip install -e '.[lint]'`, then `ruff check src tests flatpak scripts`
   (`--fix` repairs what it can), `python scripts/lint-qml.py` (qmllint on every screen) and
