@@ -1,6 +1,8 @@
 import asyncio
 import os
+import shutil
 import socket
+import subprocess
 import time
 from types import SimpleNamespace as NS
 
@@ -16,6 +18,50 @@ def pytest_sessionfinish(session, exitstatus):
         reporter.write_line(f"{len(skipped)} test(s) skipped; COUCHSIDE_NO_SKIPS makes that a failure",
                             red=True)
         session.exitstatus = 1
+
+
+PRIVATE_BUS_CONFIG = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=/tmp</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+"""
+
+
+@pytest.fixture(scope="session", autouse=True)
+def private_bus(tmp_path_factory):
+    """A session bus of its own for the whole run (as `dbus-run-session` gives): the app's
+    D-Bus code is tested for real, and no test ever reaches the desktop's bus. Without
+    dbus-daemon the address points nowhere; the tests that need the bus skip."""
+    daemon = shutil.which("dbus-daemon")
+    saved = os.environ.get("DBUS_SESSION_BUS_ADDRESS")
+    proc = None
+    if daemon:
+        # No service directories: nothing installed on the machine (the real portals) is
+        # started on this bus; the tests put their own stand-ins on it.
+        config = tmp_path_factory.mktemp("bus") / "session.conf"
+        config.write_text(PRIVATE_BUS_CONFIG)
+        proc = subprocess.Popen([daemon, f"--config-file={config}", "--nofork", "--print-address=1"],
+                                stdout=subprocess.PIPE, text=True)
+        address = proc.stdout.readline().strip()
+    else:
+        address = "unix:path=/nonexistent/couchside-tests"
+    os.environ["DBUS_SESSION_BUS_ADDRESS"] = address
+    yield address if proc else None
+    if proc:
+        proc.terminate()
+        proc.wait(5)
+    if saved is None:
+        os.environ.pop("DBUS_SESSION_BUS_ADDRESS", None)
+    else:
+        os.environ["DBUS_SESSION_BUS_ADDRESS"] = saved
 
 
 @pytest.fixture(scope="session")

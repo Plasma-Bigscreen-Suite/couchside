@@ -56,6 +56,9 @@ class Endpoint(ServiceInterface):
 
 class UiControl(QObject):
     navigationRequested = Signal(str, str, str)
+    READY_TIMEOUT = 10.0    # seconds a command waits for the UI to come up
+    MA_TIMEOUT = 15.0       # ... for Music Assistant to answer
+    NAVIGATION_TIMEOUT = 5.0  # ... for QML to say the view is open
 
     def __init__(self):
         super().__init__()
@@ -124,7 +127,7 @@ class UiControl(QObject):
         fetch = getattr(c.conn.client.music, f"get_library_{path}s")
         try:
             # One extra row tells whether another page exists without a count query.
-            found = await asyncio.wait_for(fetch(limit=limit + 1, offset=offset), 15)
+            found = await asyncio.wait_for(fetch(limit=limit + 1, offset=offset), self.MA_TIMEOUT)
         except Exception as exc:
             raise ControlError("browse_failed", "Music Assistant could not list this section") from exc
         items = []
@@ -144,7 +147,7 @@ class UiControl(QObject):
         if request.get("command") == "browse":
             return await self.browse(request)
         try:
-            await asyncio.wait_for(self.ready.wait(), 10)
+            await asyncio.wait_for(self.ready.wait(), self.READY_TIMEOUT)
         except TimeoutError as exc:
             raise ControlError("not_ready", "The Couchside UI is not ready") from exc
         kind = request.get("content_type", "focus")
@@ -159,7 +162,7 @@ class UiControl(QObject):
                 c._search_gen += 1
                 generation = c._search_gen
                 try:
-                    outcome = await asyncio.wait_for(library.search(c.conn.client, value), 15)
+                    outcome = await asyncio.wait_for(library.search(c.conn.client, value), self.MA_TIMEOUT)
                 except TimeoutError as exc:
                     raise ControlError("search_failed", "Music Assistant search timed out") from exc
                 if outcome.error:
@@ -169,7 +172,8 @@ class UiControl(QObject):
                 c._set_library(outcome.rows)
             else:
                 try:
-                    item = await asyncio.wait_for(c.conn.client.music.get_item_by_uri(value), 15)
+                    item = await asyncio.wait_for(c.conn.client.music.get_item_by_uri(value),
+                                                  self.MA_TIMEOUT)
                 except Exception as exc:
                     raise ControlError("content_not_found",
                                        "Music Assistant could not resolve this item") from exc
@@ -183,7 +187,7 @@ class UiControl(QObject):
         self.pending[request_id] = future
         try:
             self.navigationRequested.emit(request_id, kind, json.dumps({"value": value, "item": payload}))
-            if not await asyncio.wait_for(future, 5):
+            if not await asyncio.wait_for(future, self.NAVIGATION_TIMEOUT):
                 raise ControlError("navigation_failed", "QML could not open the requested view")
             if kind != "focus":
                 self.view = {"type": kind, "id": value}

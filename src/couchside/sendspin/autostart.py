@@ -1,7 +1,7 @@
 """Ask the Background portal to start `couchside-sendspin` at login.
 
-Flathub-friendly: no host access needed. Exercised live (needs a session bus
-and xdg-desktop-portal), not in unit tests.
+Flathub-friendly: no host access needed. Tested against a stand-in portal on a
+private session bus (tests/integration/test_session_bus.py).
 """
 
 from __future__ import annotations

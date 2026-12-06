@@ -1288,11 +1288,11 @@ class AppController(QObject):
     async def _pactl(self, kind: str) -> str:
         return await audio_devices.pactl_json(kind)
 
-    async def _list_audio_devices(self) -> list[str]:
+    async def _list_audio_devices(self, timeout: float = 20.0) -> list[str]:
         proc = await asyncio.create_subprocess_exec(*AUDIO_DEVICES_ARGV, stdout=asyncio.subprocess.PIPE,
                                                     stderr=asyncio.subprocess.DEVNULL)
         try:
-            out, _ = await asyncio.wait_for(proc.communicate(), 20)
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout)
         except TimeoutError:
             proc.kill()
             return []

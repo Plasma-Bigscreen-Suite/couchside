@@ -16,7 +16,7 @@
     </p>
   </description>
   <launchable type="desktop-id">io.github.shreyasajj.Couchside.desktop</launchable>
-  <url type="homepage">https://github.com/shreyasajj/couchside</url>
+  <url type="homepage">https://github.com/Plasma-Bigscreen-Suite/couchside</url>
   <content_rating type="oars-1.1"/>
   <requires>
     <control>tv-remote</control>

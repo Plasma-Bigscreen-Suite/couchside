@@ -108,6 +108,4 @@ def is_english(lines: Iterable) -> bool:
     if latin / len(letters) < 0.9:
         return False
     words = [w.lower() for w in _WORD.findall(text)]
-    if not words:
-        return False
-    return sum(1 for w in words if w in _COMMON_EN) / len(words) >= 0.12
+    return sum(1 for w in words if w in _COMMON_EN) / max(1, len(words)) >= 0.12

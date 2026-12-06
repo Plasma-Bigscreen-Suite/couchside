@@ -16,7 +16,7 @@ from couchside import __version__
 log = logging.getLogger(__name__)
 
 LRCLIB = "https://lrclib.net/api"
-USER_AGENT = f"Couchside/{__version__} (https://github.com/shreyasajj/couchside)"
+USER_AGENT = f"Couchside/{__version__} (https://github.com/Plasma-Bigscreen-Suite/couchside)"
 SEARCH_DURATION_SLACK = 3.0  # seconds
 
 # [mm:ss], [mm:ss.xx], [mm:ss:xx] (colon hundredths), [h:mm:ss.xx]
