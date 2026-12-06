@@ -38,8 +38,10 @@ Run = Callable[..., subprocess.CompletedProcess]
 
 
 def _run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
+    """subprocess.run, failing on a non-zero exit unless the caller passes check=False."""
     print("+", " ".join(cmd), flush=True)
-    return subprocess.run(cmd, check=True, **kw)
+    check = kw.pop("check", True)
+    return subprocess.run(cmd, check=check, **kw)
 
 
 def prepare(root: Path = ROOT, run: Run = _run) -> None:

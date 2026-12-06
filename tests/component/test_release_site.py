@@ -6,6 +6,7 @@ import functools
 import http.server
 import importlib.util
 import json
+import subprocess
 import threading
 import urllib.request
 from pathlib import Path
@@ -91,3 +92,12 @@ async def test_the_app_reads_the_version_the_site_publishes(served):
         return await asyncio.to_thread(fetch, feed)
     assert await updates.latest_app_version(http_get, f"{url}/latest.json") == "0.10.1"
     assert updates.is_newer("0.10.1", "0.10.0")
+
+
+def test_the_command_runner_fails_on_errors_unless_told_not_to():
+    """check_repo lists the debug directory with check=False: it may not exist in the app."""
+    assert release._run(["sh", "-c", "echo out; exit 3"], check=False, capture_output=True,
+                        text=True).returncode == 3
+    assert release._run(["sh", "-c", "echo out"], capture_output=True, text=True).stdout == "out\n"
+    with pytest.raises(subprocess.CalledProcessError):
+        release._run(["sh", "-c", "exit 3"])
