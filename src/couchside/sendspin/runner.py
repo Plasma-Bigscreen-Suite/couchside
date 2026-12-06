@@ -187,13 +187,14 @@ def supervise(argv: list[str] | Callable[[], list[str]], log_file: Path, restart
               sleep: Callable[[float], None] = time.sleep,
               healthy_after: float = 60.0, poll: float = 2.0,
               control_file: Path | None = None,
-              on_state: Callable[[str, int | None], None] | None = None) -> int:
+              on_state: Callable[[str, int | None], None] | None = None,
+              stop_timeout: float = 10.0) -> int:
     """Run the daemon, restarting it after a non-zero exit with a growing delay (reset
     after a run of `healthy_after` seconds). `argv` may be a function: it is called every
     `poll` seconds and the daemon restarts at once when the command changes. Returns on
     clean exit, SIGTERM/SIGINT, or an exit request in `control_file`. `on_state` hears
     ("running", None) whenever the daemon starts and ("restarting", exit code) after it
-    fails."""
+    fails. A daemon that ignores SIGTERM is killed after `stop_timeout` seconds."""
     report = on_state or (lambda _state, _rc: None)
     stopping = False
     child: subprocess.Popen | None = None
@@ -208,7 +209,7 @@ def supervise(argv: list[str] | Callable[[], list[str]], log_file: Path, restart
     def stop_child():
         child.terminate()
         try:
-            child.wait(timeout=10)
+            child.wait(timeout=stop_timeout)
         except subprocess.TimeoutExpired:
             child.kill()
             child.wait()

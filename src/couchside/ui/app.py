@@ -26,7 +26,8 @@ async def _ensure_sendspin(settings) -> None:
         save_settings(settings)
 
 
-def main() -> int:
+def main(qml: Path | None = None) -> int:
+    """Run the app with `qml` as its window (Main.qml unless given)."""
     logging.basicConfig(level=os.environ.get("COUCHSIDE_LOG", "INFO"))
     from couchside.core import logbuffer
     logbuffer.install()   # recent lines for the Logs screen (after basicConfig: it adds stderr)
@@ -71,7 +72,7 @@ def main() -> int:
     engine = QQmlApplicationEngine()
     engine.rootContext().setContextProperty("app", controller)
     engine.rootContext().setContextProperty("bridgeControl", control)
-    engine.load(str(Path(__file__).parent / "qml" / "Main.qml"))
+    engine.load(str(qml or Path(__file__).parent / "qml" / "Main.qml"))
     controller.startHealthChecks()   # the warning button; replaces a supervisor from an older build
     if not engine.rootObjects():
         control.close()

@@ -467,9 +467,11 @@ class GuestServer:
                 ctype = (r.content_type or "").lower()
                 if r.status != 200 or not ctype.startswith("image/") or "svg" in ctype:
                     return self._error(502, "Image not available")
-                body = await r.content.read(MAX_IMAGE + 1)
-                if len(body) > MAX_IMAGE:
-                    return self._error(502, "Image too large")
+                body = b""
+                async for chunk in r.content.iter_chunked(65536):   # read() alone returns one part
+                    body += chunk
+                    if len(body) > MAX_IMAGE:
+                        return self._error(502, "Image too large")
                 return web.Response(body=body, content_type=ctype,
                                     headers={"Cache-Control": "max-age=86400",
                                              "X-Content-Type-Options": "nosniff"})
