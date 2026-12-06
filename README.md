@@ -246,7 +246,8 @@ From then on updates arrive in Settings again.
 Every change merged to `main` that passes CI is released by the CI workflow
 (`.github/workflows/ci.yml`, built on the shared workflows of
 [shreyasajj/ci](https://github.com/shreyasajj/ci)): the next version comes from the
-commit messages since the last `vX.Y.Z` tag (`feat:` a minor, anything else a patch), the
+commit messages since the last `vX.Y.Z` tag (`feat!:` or a `BREAKING CHANGE:` footer a
+major, `feat:` a minor, anything else a patch), the
 Flatpak is built with that version, signed with the key in the `FLATPAK_GPG_PRIVATE_KEY`
 secret, attached to the GitHub release as `Couchside-x86_64.flatpak`, and the signed repo
 is deployed to GitHub Pages. Dependabot bumps Sendspin and the other bundled packages in
