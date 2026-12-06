@@ -42,6 +42,9 @@ where = ["src"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+markers = [
+    "flatpak: builds, signs, publishes and installs the Flatpak (tests/integration/test_flatpak.py)",
+]
 
 [tool.coverage.run]
 # Some tests start the app and the Sendspin runner as processes of their own

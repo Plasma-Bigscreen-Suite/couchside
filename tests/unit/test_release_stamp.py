@@ -69,11 +69,17 @@ def test_stamp_refuses_bad_input(tmp_path):
 
 
 def test_release_workflow_signs_and_publishes_only_the_app():
+    """Signing, the export rules and the repo checks live in flatpak/release.py
+    (tests/unit/test_release_script.py); the release job runs them with the real key."""
     wf = (ROOT / ".github/workflows/ci.yml").read_text()
-    assert "--gpg-sign" in wf and "FLATPAK_GPG_PRIVATE_KEY" in wf
-    assert "build-export" in wf and "Debug" in wf  # refuses a repo with debug refs
-    assert "summary.sig" in wf  # refuses an unsigned repo
-    assert "latest.json" in wf  # the feed the app checks
+    build = wf.split("\n  build:\n")[1].split("\n  publish:\n")[0]
+    assert "FLATPAK_GPG_PRIVATE_KEY" in build
+    steps = ["release.py prepare", "stamp-release.py", "gpg --batch --import", "release.py build build-dir",
+             'release.py export repo build-dir --key "$KEY_ID"',
+             'release.py bundle repo Couchside-x86_64.flatpak --key "$KEY_ID" --repo-url "$REPO_URL"',
+             'release.py site site repo --key "$KEY_ID" --site-url "$SITE_URL" --repo-url "$REPO_URL"']
+    positions = [build.index(step) for step in steps]
+    assert positions == sorted(positions)
 
 
 def test_build_info_is_packaged():
@@ -81,19 +87,12 @@ def test_build_info_is_packaged():
     assert "build_info.json" in text
 
 
-def test_release_checks_refs_by_name_and_ships_no_debug_files():
-    wf = (ROOT / ".github/workflows/ci.yml").read_text()
-    assert 'grep -qx "app/$APP_ID/x86_64/master"' in wf    # appstream refs are expected too
-    assert "--exclude=/lib/debug/*" in wf                   # flatpak-builder's own export rule
-    assert "/files/lib/debug" in wf                         # and a check that none slipped in
-
-
 def test_release_follows_the_tests_and_needs_no_daily_run():
     """Dependabot's merges are made with the GitHub App's token, so they start this workflow
     like any other push to main; the daily run that used to catch them is gone."""
     wf = (ROOT / ".github/workflows/ci.yml").read_text()
     assert "schedule:" not in wf
-    assert "needs: [ci, flatpak]" in wf                              # the report waits for both
+    assert "needs: [ci]" in wf                                       # the report waits for the tests
     assert "needs.version.outputs.release == 'true'" in wf           # build, publish, deploy
     assert 'initial-version: "0.10.0"' in wf                         # above 0.7.N and 0.9.0
     automerge = (ROOT / ".github/workflows/automerge.yml").read_text()
@@ -133,21 +132,26 @@ def test_one_dependabot_entry_owns_the_bundled_packages():
     assert pip_dirs == ["/flatpak"]  # a root entry picked up flatpak/ too: duplicate PRs
 
 
-def test_the_build_check_is_stamped_like_a_release():
-    """The stamp and the feed address are exercised on every pull request, not first on main."""
+def test_the_flatpak_is_built_and_installed_by_the_integration_level():
+    """The stamp, the build, the signed repo and the site are exercised on every pull request,
+    not first on main: tests/integration/test_flatpak.py, which CI must not skip."""
     wf = (ROOT / ".github/workflows/ci.yml").read_text()
-    check = wf.split("\n  flatpak:\n")[1].split("\n  report:\n")[0]
-    assert 'stamp-release.py 0.0.0 "$GITHUB_SHA" "$(date -u +%F)" "$SITE_URL/latest.json"' in check
-    assert check.index("stamp-release.py") < check.index("flatpak-builder --user")   # before the build
-    assert "build_info()" in check and '"$SITE_URL/latest.json"' in check
+    ci = wf.split("\n  ci:\n")[1].split("\n  report:\n")[0]
+    assert "integration: tests/integration\n" in ci and "COUCHSIDE_NO_SKIPS=1" in ci
+    assert all(tool in ci.split("apt-packages:")[1].split("env:")[0].split()
+               for tool in ("flatpak", "flatpak-builder", "ostree", "gnupg", "elfutils"))
+    assert "\n  flatpak:\n" not in wf
+    test = (ROOT / "tests/integration/test_flatpak.py").read_text()
+    assert "stamp_release.stamp(" in test and 'f"{SITE}/latest.json"' in test
+    assert "flatpak/release.py" in test and '"flatpak", "update"' in test
 
 
 def test_the_published_site_is_checked_after_the_deploy():
     wf = (ROOT / ".github/workflows/ci.yml").read_text()
     deploy = wf.split("\n  deploy:\n")[1]
     assert deploy.index("deploy-pages@") < deploy.index("Check what TVs will see")
-    assert '"$SITE_URL/latest.json"' in deploy and 'grep -qx "Url=$REPO_URL"' in deploy
-    assert '"${REPO_URL}summary.sig"' in deploy
+    check = deploy.split("Check what TVs will see")[1]
+    assert 'release.py check-site --site-url "$SITE_URL" --repo-url "$REPO_URL" --version "$VERSION"' in check
     build = wf.split("\n  build:\n")[1].split("\n  publish:\n")[0]
     assert "retention-days: 7" in build.split("upload-pages-artifact@")[1]
 
