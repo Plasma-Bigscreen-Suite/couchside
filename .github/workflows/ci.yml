@@ -40,9 +40,11 @@ jobs:
       # (tests/conftest.py starts dbus-daemon), shellcheck for the lint job, and the Flatpak
       # tools for tests/integration/test_flatpak.py, which builds, signs, publishes on 127.0.0.1,
       # installs and updates the app with flatpak/release.py, as the release jobs below do.
+      # elfutils (eu-strip) is only a Recommends of flatpak-builder, and apt-packages are
+      # installed without them.
       apt-packages: >-
         libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 dbus-daemon shellcheck
-        flatpak flatpak-builder ostree gnupg
+        flatpak flatpak-builder ostree gnupg elfutils
       # COUCHSIDE_NO_SKIPS: a test that skips (the QML tests without QtQuick, the D-Bus tests
       # without dbus-daemon, the Flatpak test without the Flatpak tools) fails the run.
       env: |

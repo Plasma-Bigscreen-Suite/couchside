@@ -139,7 +139,7 @@ def test_the_flatpak_is_built_and_installed_by_the_integration_level():
     ci = wf.split("\n  ci:\n")[1].split("\n  report:\n")[0]
     assert "integration: tests/integration\n" in ci and "COUCHSIDE_NO_SKIPS=1" in ci
     assert all(tool in ci.split("apt-packages:")[1].split("env:")[0].split()
-               for tool in ("flatpak", "flatpak-builder", "ostree", "gnupg"))
+               for tool in ("flatpak", "flatpak-builder", "ostree", "gnupg", "elfutils"))
     assert "\n  flatpak:\n" not in wf
     test = (ROOT / "tests/integration/test_flatpak.py").read_text()
     assert "stamp_release.stamp(" in test and 'f"{SITE}/latest.json"' in test
