@@ -208,6 +208,15 @@ recent speaker (Sendspin) and Couchside logs (Up/Down scroll). Logs are also in 
 This speaker. The app also replaces a speaker supervisor left running from an older
 version of the app (it lives on across app updates), so a fix in an update takes effect.
 
+**Screen saver.** While Couchside is the app in front and the speaker it shows is playing, it
+asks the desktop not to start the screen saver (an idle inhibition through the desktop
+portal, shown as "Music is playing in Couchside"), so Plasma Ambient stays away from Now
+Playing. Pausing or stopping the music, switching to another app or quitting lets go at
+once; with Couchside closed or in the background, music playing does not hold Ambient off,
+as before. Outside Flatpak it falls back to `org.freedesktop.ScreenSaver`; with neither
+available it logs one warning and carries on. Plasma applies a new inhibition after about
+5 seconds.
+
 **Colours** (Settings → Look): four colour pairs for focus, progress and the visualizer.
 
 **Keyboard on the remote:** just type. On Now Playing, typing opens Search with what you

@@ -1900,3 +1900,72 @@ def test_health_checks_run_every_five_seconds(ctl):
     ctl.startHealthChecks()                                    # once only
     assert ctl._health_timer is timer
     timer.stop()
+
+
+# --- holding the screen saver off while music plays in front ------------------------
+
+class FakeHold:
+    """Stands in for core.idle_inhibit.IdleInhibitor: notes what it is asked."""
+
+    def __init__(self):
+        self.asked, self.held, self.closed = [], False, False
+
+    def want(self, on):
+        self.asked.append(on)
+        self.held = on
+
+    async def close(self):
+        self.closed, self.held = True, False
+
+
+@pytest.fixture
+def hold_ctl(ctl):
+    ctl._ambient_hold = FakeHold()
+    return ctl
+
+
+ACTIVE = QtCore.Qt.ApplicationState.ApplicationActive
+INACTIVE = QtCore.Qt.ApplicationState.ApplicationInactive
+
+
+def test_a_new_controller_holds_nothing_and_has_a_real_inhibitor(ctl):
+    from couchside.core.idle_inhibit import IdleInhibitor
+    assert isinstance(ctl._ambient_hold, IdleInhibitor) and not ctl._ambient_hold.held
+
+
+async def test_held_while_in_front_and_playing(hold_ctl):
+    hold = hold_ctl._ambient_hold
+    hold_ctl._on_update()                   # playing, but not known to be in front yet
+    assert not hold.held
+    hold_ctl.on_application_state(ACTIVE)
+    assert hold.held
+
+
+async def test_released_on_pause_and_stop_and_held_again_on_play(hold_ctl):
+    from dataclasses import replace
+    hold = hold_ctl._ambient_hold
+    hold_ctl.on_application_state(ACTIVE)
+    for state, held in (("paused", False), ("playing", True), ("idle", False), ("playing", True)):
+        hold_ctl.playback.now_playing = replace(hold_ctl.playback.now_playing, state=state)
+        hold_ctl._on_update()
+        assert hold.held is held, state
+    hold_ctl.playback.now_playing = None    # nothing at all on the speaker
+    hold_ctl._on_update()
+    assert not hold.held
+
+
+def test_released_when_another_app_comes_in_front_and_held_again_on_return(hold_ctl):
+    hold = hold_ctl._ambient_hold
+    hold_ctl.on_application_state(ACTIVE)
+    hold_ctl.on_application_state(INACTIVE)
+    assert not hold.held
+    hold_ctl.on_application_state(QtCore.Qt.ApplicationState.ApplicationHidden)
+    assert not hold.held
+    hold_ctl.on_application_state(ACTIVE)
+    assert hold.held and hold.asked == [True, False, False, True]
+
+
+async def test_released_on_quit(hold_ctl):
+    hold_ctl.on_application_state(ACTIVE)
+    await hold_ctl.close()
+    assert hold_ctl._ambient_hold.closed and not hold_ctl._ambient_hold.held

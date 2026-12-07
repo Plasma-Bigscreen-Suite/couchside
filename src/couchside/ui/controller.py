@@ -7,7 +7,7 @@ import dataclasses
 import logging
 import time
 
-from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
+from PySide6.QtCore import Property, QObject, Qt, QTimer, Signal, Slot
 
 from couchside.core import audio_devices, crossfade, library, logbuffer, queue, speakers, updates
 from couchside.core.admin_actions import AdminHost
@@ -18,6 +18,7 @@ from couchside.core.format import art_url, format_time, palette_colour
 from couchside.core.guest_server import GuestServer, lan_ip
 from couchside.core.guests import CODE_TTL, GuestError, GuestRules, GuestSession
 from couchside.core.health import Problem, ProblemWatch, diagnose, supervisor_outdated
+from couchside.core.idle_inhibit import IdleInhibitor
 from couchside.core.lyrics import HttpClient, LyricsFetcher, TrackInfo
 from couchside.core.lyrics_text import is_english, romanize
 from couchside.core.paths import sendspin_settings_dir
@@ -166,6 +167,10 @@ class AppController(QObject):
         self._pulse_timer = QTimer(self)
         self._pulse_timer.setInterval(50)  # 20 updates a second while listening
         self._pulse_timer.timeout.connect(self._poll_pulse)
+        # Plasma Ambient (the screen saver) is kept away while music plays with the app in
+        # front; in the background or paused, nothing is held and Ambient starts as usual.
+        self._app_active = False
+        self._ambient_hold = IdleInhibitor()
         self.conn.on_state(lambda _s: self._on_update())
         self.conn.on_event(self._on_event)
         self.playback.on_change(self._on_update)
@@ -201,6 +206,7 @@ class AppController(QObject):
         self._pulse.stop()
         if self._updater is not None and hasattr(self._updater, "close"):
             await self._updater.close()
+        await self._ambient_hold.close()
         await self._http.close()
 
     # --- lyrics --------------------------------------------------------------------
@@ -422,9 +428,19 @@ class AppController(QObject):
         self.lyricsChanged.emit()
         self._check_lyrics()
 
+    def on_application_state(self, state) -> None:
+        """QGuiApplication.applicationStateChanged: on Wayland the app is active while its
+        window has the keyboard focus, i.e. while it is the app in front on the TV."""
+        self._app_active = state == Qt.ApplicationState.ApplicationActive
+        self._update_ambient_hold()
+
+    def _update_ambient_hold(self) -> None:
+        self._ambient_hold.want(self._app_active and self.isPlaying)
+
     def _on_update(self) -> None:
         self._check_lyrics()
         self._update_listening()
+        self._update_ambient_hold()
         self._emit_speakers_if_changed()  # controlled speaker may have changed
         qid = self._queue_id()
         if qid != self._last_queue_id:
