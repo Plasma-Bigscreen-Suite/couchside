@@ -79,6 +79,8 @@ def main(qml: Path | None = None) -> int:
         loop.close()
         return 1
     control.attach(controller)
+    app.applicationStateChanged.connect(controller.on_application_state)
+    controller.on_application_state(app.applicationState())
 
     closing = asyncio.Event()
     app.aboutToQuit.connect(closing.set)

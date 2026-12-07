@@ -14,6 +14,7 @@ from dbus_next.aio import MessageBus
 from dbus_next.service import ServiceInterface, method, signal
 
 from couchside.core import flatpak_portal as fp
+from couchside.core import idle_inhibit as ii
 from couchside.core.bridge_control import BUS_NAME, OBJECT_PATH
 from couchside.core.connection import ConnState
 from couchside.core.settings import AppSettings
@@ -299,3 +300,130 @@ def test_autostart_without_any_session_bus():
                           text=True, timeout=60)
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == "False" and "No session bus" in done.stderr
+
+
+# --- holding the screen saver off through the Inhibit portal ------------------------------
+
+class FakeRequest(ServiceInterface):
+    def __init__(self, closed):
+        super().__init__(ii.REQUEST_IFACE)
+        self.closed = closed
+
+    @method()
+    def Close(self):
+        self.closed()
+
+
+class FakeInhibitPortal(ServiceInterface):
+    """org.freedesktop.portal.Inhibit, as xdg-desktop-portal offers it: Inhibit returns a
+    Request handle (under the caller's name and token) that is closed to let go."""
+
+    def __init__(self, bus):
+        super().__init__(ii.INHIBIT_IFACE)
+        self.bus, self.sender = bus, None
+        self.asked, self.held = [], set()
+
+    def note_sender(self, msg):
+        if msg.member == "Inhibit":
+            self.sender = msg.sender
+
+    @method()
+    def Inhibit(self, window: "s", flags: "u", options: "a{sv}") -> "o":  # noqa: F722, F821 - D-Bus type signatures
+        plain = {key: value.value for key, value in options.items()}
+        self.asked.append((window, flags, plain))
+        caller = self.sender.lstrip(":").replace(".", "_")
+        handle = f"{ii.PORTAL_PATH}/request/{caller}/{plain['handle_token']}"
+        request = FakeRequest(lambda: (self.held.discard(handle), self.bus.unexport(handle)))
+        self.bus.export(handle, request)
+        self.held.add(handle)
+        return handle
+
+
+class FakeScreenSaver(ServiceInterface):
+    def __init__(self):
+        super().__init__(ii.SCREENSAVER)
+        self.held = {}
+
+    @method()
+    def Inhibit(self, application_name: "s", reason_for_inhibit: "s") -> "u":  # noqa: F821 - D-Bus type signatures
+        cookie = len(self.held) + 11
+        self.held[cookie] = (application_name, reason_for_inhibit)
+        return cookie
+
+    @method()
+    def UnInhibit(self, cookie: "u"):  # noqa: F821 - D-Bus type signatures
+        self.held.pop(cookie)
+
+
+@pytest.fixture
+async def inhibit_portal(bus_address):
+    bus = await MessageBus().connect()
+    service = FakeInhibitPortal(bus)
+    bus.add_message_handler(service.note_sender)
+    bus.export(ii.PORTAL_PATH, service)
+    await bus.request_name(ii.PORTAL)
+    yield service
+    bus.disconnect()
+
+
+@pytest.fixture
+async def screensaver(bus_address):
+    bus = await MessageBus().connect()
+    service = FakeScreenSaver()
+    bus.export(ii.SCREENSAVER_PATH, service)
+    await bus.request_name(ii.SCREENSAVER)
+    yield service
+    bus.disconnect()
+
+
+async def test_idle_inhibition_through_the_portal_on_a_real_bus(inhibit_portal):
+    inhibitor = ii.IdleInhibitor()               # the default: the session bus
+    inhibitor.want(True)
+    await inhibitor.settled()
+    assert inhibitor.held and len(inhibit_portal.held) == 1
+    window, flags, options = inhibit_portal.asked[0]
+    assert (window, flags, options["reason"]) == ("", 8, "Music is playing in Couchside")
+    inhibitor.want(False)
+    await inhibitor.settled()
+    await until(lambda: not inhibit_portal.held, what="the request to be closed")
+    await inhibitor.close()
+
+
+async def test_idle_inhibition_falls_back_to_the_screensaver_interface(screensaver):
+    inhibitor = ii.IdleInhibitor()
+    inhibitor.want(True)
+    await inhibitor.settled()
+    assert inhibitor.held
+    assert list(screensaver.held.values()) == [("io.github.shreyasajj.Couchside",
+                                                "Music is playing in Couchside")]
+    await inhibitor.close()
+    await until(lambda: not screensaver.held, what="UnInhibit")
+
+
+async def test_no_inhibit_service_on_the_bus_is_logged_once(bus_address, caplog):
+    inhibitor = ii.IdleInhibitor()
+    inhibitor.want(True)
+    await inhibitor.settled()
+    assert not inhibitor.held
+    assert caplog.text.count("cannot keep the screen saver away") == 1
+    await inhibitor.close()
+
+
+async def test_the_app_in_front_and_playing_holds_the_screen_saver_off(inhibit_portal, qt_app, tmp_path,
+                                                                     monkeypatch):
+    from PySide6.QtCore import Qt
+
+    from couchside.core.playback import NowPlaying
+    from couchside.ui.controller import AppController
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    controller = AppController(AppSettings())
+    controller.playback.now_playing = NowPlaying("T", "A", "B", "", "playing")
+    controller.on_application_state(Qt.ApplicationState.ApplicationActive)
+    await until(lambda: len(inhibit_portal.held) == 1, what="the inhibition")
+    controller.on_application_state(Qt.ApplicationState.ApplicationInactive)
+    await until(lambda: not inhibit_portal.held, what="the release when another app is in front")
+    controller.on_application_state(Qt.ApplicationState.ApplicationActive)
+    await until(lambda: len(inhibit_portal.held) == 1, what="the inhibition again")
+    await controller.close()                     # quitting lets go
+    await until(lambda: not inhibit_portal.held, what="the release on quit")
+    assert len(inhibit_portal.asked) == 2
