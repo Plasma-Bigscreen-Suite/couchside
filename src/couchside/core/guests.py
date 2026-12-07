@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import re
 import secrets
+from collections import OrderedDict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
@@ -53,12 +54,14 @@ class Guest:
     # shown in lists; the device id is the phone's secret and never leaves the server
     public_id: str = field(default_factory=lambda: secrets.token_urlsafe(9))
     # songs this guest's own searches returned: the only URIs they may add
-    offered: set[str] = field(default_factory=set)
+    offered: OrderedDict[str, None] = field(default_factory=OrderedDict)
 
     def offer(self, uris) -> None:
-        self.offered.update(uris)
-        if len(self.offered) > 500:  # keep it bounded; the newest search matters
-            self.offered = set(list(self.offered)[-500:])
+        for uri in uris:
+            self.offered[uri] = None
+            self.offered.move_to_end(uri)
+            if len(self.offered) > 500:
+                self.offered.popitem(last=False)
 
 
 @dataclass

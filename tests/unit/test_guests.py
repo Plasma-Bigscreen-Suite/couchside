@@ -114,6 +114,9 @@ def test_only_the_newest_search_results_stay_addable():
     from couchside.core.guests import GuestRules, GuestSession
     g = GuestSession(GuestRules()).join("device-abcdef12", "Sam")
     g.offer(f"library://track/{n}" for n in range(600))
+    assert set(g.offered) == {f"library://track/{n}" for n in range(100, 600)}
+    g.offer(["library://track/100", "library://track/new"])
     assert len(g.offered) == 500
-    g.offer(["library://track/new"])
-    assert "library://track/new" in g.offered and len(g.offered) <= 501
+    assert "library://track/new" in g.offered
+    assert "library://track/100" in g.offered
+    assert "library://track/101" not in g.offered

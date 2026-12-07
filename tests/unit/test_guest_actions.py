@@ -94,7 +94,7 @@ def setup(items=None, **rules):
 
 async def test_add_track_credits_the_new_item():
     client, s, g = setup()
-    g.offered.add("x://t/9")
+    g.offer(["x://t/9"])
     await add_track(client, Q, "tv", s, g, "x://t/9", now=1)
     new = [i.queue_item_id for i in client.player_queues.items if s.added_by(i.queue_item_id)]
     assert len(new) == 1
@@ -103,7 +103,7 @@ async def test_add_track_credits_the_new_item():
 
 async def test_add_respects_waiting_limit():
     client, s, g = setup(max_waiting=1)
-    g.offered.update({"x://t/1", "x://t/2"})
+    g.offer({"x://t/1", "x://t/2"})
     await add_track(client, Q, "tv", s, g, "x://t/1", now=1)
     with pytest.raises(GuestError, match="1 songs waiting"):
         await add_track(client, Q, "tv", s, g, "x://t/2", now=2)
@@ -111,7 +111,7 @@ async def test_add_respects_waiting_limit():
 
 async def test_add_failure_is_a_guest_error():
     client, s, g = setup()
-    g.offered.add("x://t/1")
+    g.offer(["x://t/1"])
     client.player_queues.fail.add("add")
     with pytest.raises(GuestError, match="Couldn't add"):
         await add_track(client, Q, "tv", s, g, "x://t/1", now=1)
@@ -175,8 +175,8 @@ async def test_guest_songs_play_first_come_first_served_before_the_rest():
     # autoplay / other queued songs stay behind the guests' songs
     client, s, g = setup([item("cur", "Now"), item("auto1", "Auto 1"), item("auto2", "Auto 2")])
     ana = s.join("device-ana-12345", "Ana")
-    g.offered.update({"x://t/1", "x://t/3"})
-    ana.offered.add("x://t/2")
+    g.offer({"x://t/1", "x://t/3"})
+    ana.offer(["x://t/2"])
     await add_track(client, Q, "tv", s, g, "x://t/1", now=1)    # Sam first
     await add_track(client, Q, "tv", s, ana, "x://t/2", now=2)  # then Ana
     await add_track(client, Q, "tv", s, g, "x://t/3", now=3)    # then Sam again
@@ -194,7 +194,7 @@ import asyncio  # noqa: E402
 async def searched(client, s, g, *uris):
     """Pretend the guest's own search returned these uris (only those can be added)."""
     for u in uris:
-        g.offered.add(u)
+        g.offer([u])
 
 
 async def test_parallel_adds_cannot_beat_the_limits():
