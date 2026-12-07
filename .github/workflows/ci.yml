@@ -33,7 +33,7 @@ jobs:
   ci:
     permissions:
       contents: read
-    uses: shreyasajj/ci/.github/workflows/python.yml@latest
+    uses: shreyasajj/ci/.github/workflows/python.yml@fix/report-newest-artifact
     with:
       install: pip install -e ".[test,lint]"
       # What PySide6 needs to run headless, a private session bus for the D-Bus tests
@@ -65,7 +65,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    uses: shreyasajj/ci/.github/workflows/report.yml@latest
+    uses: shreyasajj/ci/.github/workflows/report.yml@fix/report-newest-artifact
     with:
       needs: ${{ toJSON(needs) }}
       gates: combined=100
@@ -75,7 +75,7 @@ jobs:
     if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
     permissions:
       contents: read
-    uses: shreyasajj/ci/.github/workflows/next-version.yml@latest
+    uses: shreyasajj/ci/.github/workflows/next-version.yml@fix/report-newest-artifact
     with:
       # The first vX.Y.Z tag. Builds so far were numbered 0.7.<run number> (the last one 0.7.27)
       # and the AppStream metadata already announced 0.9.0. The app offers an update when the
@@ -149,7 +149,7 @@ jobs:
     if: needs.version.outputs.release == 'true'
     permissions:
       contents: write
-    uses: shreyasajj/ci/.github/workflows/publish.yml@latest
+    uses: shreyasajj/ci/.github/workflows/publish.yml@fix/report-newest-artifact
     with:
       version: ${{ needs.version.outputs.version }}
       tag: ${{ needs.version.outputs.tag }}
