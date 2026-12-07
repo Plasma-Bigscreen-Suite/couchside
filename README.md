@@ -283,7 +283,7 @@ saves a picture of every screen (blur and glow effects don't draw offscreen). Th
 mockup the look follows is in `docs/design/`.
 
 - **Tests** (any machine; PySide6-Essentials comes with the `test` extra):
-  `python3 -m venv .venv && .venv/bin/pip install -e '.[test]' && QT_QPA_PLATFORM=offscreen .venv/bin/pytest`.
+  `python3.13 -m venv .venv && .venv/bin/pip install -e '.[test]' && QT_QPA_PLATFORM=offscreen .venv/bin/pytest`.
   Three levels, each its own CI job; together they must cover every line of
   `src/couchside` (QML and JavaScript can't be measured; their tests check behaviour):
   `tests/unit` (the Qt-free logic, the JS helpers, the release stamp), `tests/component`
