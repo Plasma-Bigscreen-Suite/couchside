@@ -141,6 +141,16 @@ network); change it in Settings → Guests → **Guest page port** if something 
 **Guest page public URL**; the proxy must pass WebSocket upgrades (`/g/<token>/api/ws`)
 — if it doesn't, phones fall back to polling every 3 s.
 
+**Guest Wi-Fi check (optional, off by default).** With Settings → Guest mode → **Guest Wi-Fi
+check** on, a phone may join (and keep adding, skipping and boosting) only while the owner's
+guest Wi-Fi portal lets it in: Couchside asks the portal's `/auth/verify` about the phone's
+address (standard or elevated check). It never grants admin, and only the phone's address is
+sent. The portal must list this TV in its `TRUSTED_PROXIES`; see
+[docs/guest-portal.md](docs/guest-portal.md) for the setup on both sides and what that means.
+If the portal also names the person whose phone it let in (its optional `X-Guest-Name` answer
+header), the guest joins under that name without typing one; otherwise they type a name as
+before. The name is only ever text on the TV and the page, and grants nothing.
+
 The other screens:
 
 - **Search**: OK on the search box starts typing (Bigscreen's on-screen keyboard opens);

@@ -486,6 +486,7 @@ BUTTONS = {
         "Skips per guest": changes("guestSkips", 5), "Boosts per guest": changes("guestBoosts", 3),
         "Songs waiting per guest": changes("guestMaxWaiting", 5),
         "Wait between adds": changes("guestCooldown", 30),
+        "Guest Wi-Fi check": changes("guestPortalEnabled", True),
     },
     "settings/This speaker": {
         "audioOutputRow": audio_output, "Sync delay": changes("sendspinDelay", 25),
