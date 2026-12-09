@@ -346,3 +346,160 @@ async def test_changes_made_while_the_portal_is_asked_are_respected(env):
     env.state.gate.ask = guest_mode_restarts
     status, body = await join(env, dev=DEV2)
     assert status == 403 and "expired" in body["error"] and env.session.guests == {}
+
+
+# --- the guest's name from the portal (GET api/name, and joining under it) --------------------
+async def name_of(env, phone=PHONE, headers=None, **params):
+    h = {"X-Forwarded-For": phone} if phone else {}
+    r = await env.tc.get(env.base + "api/name", params=params, headers={**h, **(headers or {})})
+    return r.status, await r.json()
+
+
+def named(env, phone=PHONE, name="Maya Chen", level="standard"):
+    env.portal.devices[phone] = level
+    env.portal.names[phone] = name
+
+
+async def test_a_named_phone_learns_its_name_and_joins_under_it(env):
+    named(env)
+    assert await name_of(env) == (200, {"name": "Maya Chen"})
+    [req] = verifies(env)
+    assert sent_xff(req) == PHONE and req["query"] == "required_access=standard"
+    status, body = await join(env, name="")
+    assert (status, body) == (200, {"name": "Maya Chen"})
+    guest = env.session.guests[DEV]
+    assert guest.name_verified and guest.verified_ip == PHONE and not guest.admin
+    assert len(verifies(env)) == 2                 # the join asked afresh
+    _, st = await get(env, "state")
+    assert st["admin"] is False and "elevated" not in str(st)
+
+
+async def test_a_posted_name_never_replaces_the_portals(env):
+    named(env)
+    status, body = await join(env, name="Sam")
+    assert (status, body) == (200, {"name": "Maya Chen"})
+    status, body = await join(env, name="Someone Else")    # rejoining: still the portal's
+    assert (status, body) == (200, {"name": "Maya Chen"})
+    assert env.session.guests[DEV].name == "Maya Chen"
+
+
+async def test_the_name_is_for_the_callers_own_address_only(env):
+    named(env, PHONE2, "Eli")                       # someone else's phone, named
+    env.portal.devices[PHONE] = "standard"          # this one: registered, no name
+    # parameters and the phone's own forwarding headers don't choose whose name it is
+    status, body = await name_of(env, ip=PHONE2, address=PHONE2, deviceId=DEV,
+                                 headers={"X-Real-IP": PHONE2, "Forwarded": f"for={PHONE2}"})
+    assert (status, body) == (200, {"name": None})
+    assert [sent_xff(r) for r in verifies(env)] == [PHONE]
+    # an X-Forwarded-For from a phone that isn't a trusted proxy names the phone's own socket
+    env.use(proxies="")
+    env.portal.untrusted.append(__import__("ipaddress").ip_network("127.0.0.0/8"))
+    assert (await name_of(env, phone=PHONE2))[0] == 403          # 127.0.0.1 isn't registered
+    assert sent_xff(verifies(env)[-1]) == "127.0.0.1"
+
+
+async def test_no_name_without_a_pass(env):
+    env.portal.names[PHONE] = "Maya Chen"           # a name on record, but not registered
+    status, body = await name_of(env)
+    assert status == 403 and body == {"error": gp.DENIED_MESSAGE, "code": "portal_denied"}
+    env.portal.devices[PHONE] = "standard"
+    env.use(access="elevated")                      # registered, but not enough for the check
+    env.portal.name_mode = "on-denial"              # a portal that names it on its 403 anyway
+    status, body = await name_of(env)
+    assert status == 403 and "name" not in body and "Maya" not in str(body)
+    status, body = await join(env, name="")
+    assert status == 403 and env.session.guests == {}
+    env.use(access="standard")
+    env.portal.mode = "down"
+    status, body = await name_of(env)
+    assert status == 503 and body["code"] == "verification_unavailable" and "name" not in body
+    env.portal.mode = ""
+    assert await name_of(env) == (200, {"name": "Maya Chen"})
+
+
+async def test_a_revoked_device_loses_its_name_with_its_place(env):
+    named(env)
+    assert (await join(env, name=""))[0] == 200
+    del env.portal.devices[PHONE]                   # revoked in the portal
+    assert (await name_of(env))[0] == 403           # asked afresh: no remembered name
+    env.clock.now += gp.CACHE_SECONDS + 0.1
+    assert (await post(env, "add", uri="x://t/1"))[0] == 403
+    assert DEV not in env.session.guests
+
+
+@pytest.mark.parametrize("mode", ["omit", "raw", "twice"])
+async def test_no_usable_name_keeps_the_name_field(env, mode):
+    named(env)
+    env.portal.name_mode = mode
+    assert await name_of(env) == (200, {"name": None})
+    status, body = await join(env, name="")         # nothing typed, nothing from the portal
+    assert status == 400 and "Enter a name" in body["error"] and env.session.guests == {}
+    assert (await join(env, name="Sam"))[1] == {"name": "Sam"}    # typed, as before
+    assert not env.session.guests[DEV].name_verified
+
+
+async def test_a_garbled_name_is_no_name_and_still_a_pass(env):
+    for garbled in ("%FF%FE", "%E2%80%AE%E2%80%AE", "Maya%2"):
+        named(env, name=garbled)
+        env.portal.name_mode = "raw"                # sent exactly as given
+        assert await name_of(env) == (200, {"name": None}), garbled
+
+
+async def test_hostile_names_arrive_as_plain_short_text(env):
+    named(env, name="\u202e<b>Maya</b>\x07 and a very long tail")
+    status, body = await name_of(env)
+    assert status == 200 and body["name"] == "<b>Maya</b> and a very"     # the page shows it as text
+    assert (await join(env, name=""))[1]["name"] == "<b>Maya</b> and a very"
+
+
+async def test_phones_outside_the_guest_networks_get_no_name(env):
+    env.portal.name_mode = "outside"
+    env.portal.names["outside"] = "Maya Chen"       # even if the portal sent one there
+    assert await name_of(env, phone=LAN_PHONE) == (200, {"name": None})
+    assert (await join(env, phone=LAN_PHONE, name=""))[0] == 400
+    assert (await join(env, phone=LAN_PHONE, name="Sam"))[0] == 200
+
+
+async def test_typed_names_cannot_take_a_named_guests_name(env):
+    named(env)
+    await join(env, name="")
+    env.portal.devices[PHONE2] = "standard"
+    status, body = await join(env, phone=PHONE2, dev=DEV2, name="maya chen")
+    assert status == 400 and "has that name" in body["error"] and DEV2 not in env.session.guests
+    named(env, PHONE2, "Maya Chen")                 # her second phone: named by the portal too
+    assert (await join(env, phone=PHONE2, dev=DEV2, name=""))[1] == {"name": "Maya Chen"}
+
+
+async def test_a_name_survives_a_new_address_but_only_access_is_rechecked(env):
+    named(env)
+    named(env, PHONE2, "Eli")
+    await join(env, name="")
+    assert (await get(env, "search", phone=PHONE2, q="love"))[0] == 200
+    assert env.session.guests[DEV].name == "Maya Chen"       # names are set when joining
+
+
+async def test_name_with_the_check_off_asks_nobody(env):
+    env.state.gate = None
+    env.portal.names[PHONE] = "Maya Chen"
+    assert await name_of(env) == (200, {"name": None})
+    assert (await join(env, name=""))[0] == 400               # a name is needed, as before
+    assert (await join(env, name="Sam"))[1] == {"name": "Sam"}
+    assert env.portal.requests == []
+
+
+async def test_name_needs_the_party_link_and_is_rate_limited(env):
+    named(env)
+    r = await env.tc.get(f"/g/{'x' * 16}/api/name", headers={"X-Forwarded-For": PHONE})
+    assert r.status == 403 and verifies(env) == []
+    statuses = [(await name_of(env))[0] for _ in range(12)]
+    assert statuses[:10] == [200] * 10 and statuses[-1] == 429
+
+
+async def test_names_and_addresses_are_not_logged(env, caplog):
+    caplog.set_level("DEBUG")
+    named(env, name="Maya Chen")
+    await name_of(env)
+    await join(env, name="")
+    env.portal.mode = "down"
+    await name_of(env)
+    assert "Maya" not in caplog.text and PHONE not in caplog.text

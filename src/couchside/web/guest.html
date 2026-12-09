@@ -55,8 +55,11 @@
   <section id="join" class="hidden">
     <h1>Add songs to the party</h1>
     <form id="joinForm" class="card">
-      <label for="name" class="s">Your name (shown on the TV next to your songs)</label>
-      <input id="name" maxlength="24" autocomplete="nickname" placeholder="Name" required>
+      <div id="nameField">
+        <label for="name" class="s">Your name (shown on the TV next to your songs)</label>
+        <input id="name" maxlength="24" autocomplete="nickname" placeholder="Name" required>
+      </div>
+      <p id="asName" class="hidden"></p>
       <p id="joinMsg" class="notice hidden" role="alert"></p>
       <div style="margin-top:12px"><button type="submit">Join</button>
         <button id="retry" type="button" class="ghost hidden">Try again</button></div>
@@ -201,6 +204,32 @@
   }
   // END joinProblem
 
+  // The name the guest Wi-Fi portal gave this phone (null: the guest types one). It is the
+  // portal's: the server ignores a name posted alongside it, so the page doesn't offer to edit it.
+  let portalName = null;
+
+  // BEGIN portalNameOf
+  function portalNameOf(answer) {
+    const n = answer && answer.name;
+    return typeof n === "string" && n.trim() ? n : null;
+  }
+  // END portalNameOf
+
+  function showNameField() {
+    $("nameField").classList.toggle("hidden", !!portalName);
+    $("name").required = !portalName;
+    $("asName").textContent = portalName ? "You'll show up on the TV as " + portalName : "";
+    $("asName").classList.toggle("hidden", !portalName);
+  }
+
+  // Asks the server which name this phone gets from the guest Wi-Fi portal; a portal that
+  // turns the phone away (or can't answer) is thrown, like on joining.
+  async function loadPortalName() {
+    try { portalName = portalNameOf(await call("GET", "name")); }
+    catch (e) { portalName = null; if (joinProblem(e)) throw e; }
+    finally { showNameField(); }
+  }
+
   function showJoin(err) {
     $("app").classList.add("hidden");
     $("join").classList.remove("hidden");
@@ -218,14 +247,21 @@
     return true;
   }
 
-  async function tryJoin(name) {
-    try { await join(name); }
-    catch (e) { if (joinProblem(e)) showJoin(e); else toast(e.message); }
+  // Join under the portal's name if it gives one, else under the typed (or saved) one. `quiet`:
+  // the page just opened, so a failure shows the join screen instead of a message.
+  async function start(typed, quiet) {
+    try {
+      await loadPortalName();
+      if (!portalName && !typed) return showJoin();
+      await join(portalName ? "" : typed);
+    } catch (e) {
+      if (quiet || joinProblem(e)) showJoin(e); else toast(e.message);
+    }
   }
 
   async function join(name) {
     const r = await call("POST", "join", { deviceId, name });
-    store.set("couchside-name", r.name);
+    if (!portalName) store.set("couchside-name", r.name);
     $("join").classList.add("hidden");
     $("app").classList.remove("hidden");
     $("hello").textContent = "Hi " + r.name;
@@ -407,11 +443,11 @@
 
   $("joinForm").onsubmit = async (ev) => {
     ev.preventDefault();
-    await tryJoin($("name").value);
+    await start($("name").value);
   };
   $("retry").onclick = async () => {
     $("retry").disabled = true;
-    await tryJoin($("name").value);
+    await start($("name").value);
     $("retry").disabled = false;
   };
   $("searchForm").onsubmit = (ev) => {
@@ -447,8 +483,7 @@
       act($("skip"), "skip", { currentItemId: last.nowPlaying.itemId }, "Skipped");
   };
 
-  const saved = store.get("couchside-name");
-  if (saved) join(saved).catch((e) => showJoin(e)); else showJoin();
+  start(store.get("couchside-name") || "", true);
 })();
 </script>
 </body>

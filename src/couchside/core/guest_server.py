@@ -8,6 +8,11 @@ With the guest Wi-Fi portal check on (core/guest_portal.py), joining and every a
 changes something (search, add, skip, boost, admin code, admin tools) first asks the portal about
 the phone's address: a denial is 403 {"code": "portal_denied"} (and ends the guest's place in the
 party), a portal that can't answer is 503 {"code": "verification_unavailable"}.
+
+`GET api/name` says which name the joining phone gets without typing one: {"name": "Maya Chen"}
+when the portal let this phone's address in and named the person, else {"name": null} (also with
+the check off, without asking anyone). A phone with a portal name joins under that name only; what
+it posts as a name is ignored.
 """
 
 from __future__ import annotations
@@ -127,6 +132,7 @@ class GuestServer:
         r.add_get("/g/{token}", self._slash)
         r.add_get("/g/{token}/", self._page_handler)
         r.add_post("/g/{token}/api/join", self._join)
+        r.add_get("/g/{token}/api/name", self._name)
         r.add_get("/g/{token}/api/state", self._state)
         r.add_get("/g/{token}/api/search", self._search)
         r.add_post("/g/{token}/api/add", self._add)
@@ -225,11 +231,12 @@ class GuestServer:
         return cls(text=json.dumps({"error": message, "code": code}), content_type="application/json")
 
     async def _verify(self, request: web.Request, session: GuestSession,
-                      guest: Guest | None = None) -> str | None:
+                      guest: Guest | None = None) -> tuple[str, str | None] | None:
         """With the portal check on: may the phone behind this request (still) take part?
-        Returns its address (None when the check is off). A guest whose address changed is
-        asked about afresh; a denial ends their place in the party; "unavailable" refuses only
-        this request. Admin rights are never given or taken here except by that ending."""
+        Returns its address and the name the portal gave for it, if any (None when the check is
+        off). A new phone (no guest) and a guest whose address changed are asked about afresh; a
+        denial ends their place in the party; "unavailable" refuses only this request. Admin
+        rights are never given or taken here except by that ending."""
         gate = self._portal()
         if gate is None:
             return None
@@ -247,7 +254,7 @@ class GuestServer:
                 raise GuestError("Enter your name first")
             if guest is not None:
                 guest.verified_ip = ip
-            return ip
+            return ip, answer.guest_name
         if answer.verdict is Verdict.DENIED:
             if guest is not None:
                 session.forget(guest)
@@ -290,11 +297,15 @@ class GuestServer:
             ip = request.remote or "?"
             self._rate(request, "join", ip, burst=10, per=6)
             data = await self._body(request)
-            device = data.get("deviceId")
-            verified = None
+            device, name = data.get("deviceId"), data.get("name")
+            verified = portal_name = None
             if self._portal() is not None:
-                session.check_join(device, data.get("name"))   # a typo costs no portal request
-                verified = await self._verify(request, session)
+                if name in (None, ""):      # the page expects the portal's name
+                    session.check_device(device)
+                else:
+                    session.check_join(device, name)   # a typo costs no portal request
+                # (None, None): the host turned the check off meanwhile
+                verified, portal_name = await self._verify(request, session) or (None, None)
             if self._limit_per_address() and device not in session.guests:
                 seen = self._addresses.setdefault((session.token, ip), set())
                 # a removed guest on a fresh browser (private tab, cleared data) is still
@@ -307,13 +318,26 @@ class GuestServer:
                     raise web.HTTPTooManyRequests(
                         text=json.dumps({"error": "Too many guests from this phone"}),
                         content_type="application/json")
-            guest = session.join(device, data.get("name"))
+            # the portal's name, when it gave one, whatever the phone posted
+            guest = session.join(device, portal_name or name, verified=portal_name is not None)
             if verified is not None:
                 guest.verified_ip = verified
             if self._limit_per_address():
                 self._addresses.setdefault((session.token, ip), set()).add(guest.device_id)
             self._on_change()
             return web.json_response({"name": guest.name})
+        return await self._run(request, act)
+
+    async def _name(self, request: web.Request) -> web.Response:
+        """The name this phone would join under without typing one: the portal's, for this
+        request's own address (worked out as for every check, never from a parameter), asked
+        afresh. A denial or an outage is the same error as on joining, with no name."""
+        async def act(session):
+            self._rate(request, "name", request.remote or "?", burst=10, per=6)
+            if self._portal() is None:
+                return web.json_response({"name": None})
+            _, name = await self._verify(request, session) or (None, None)
+            return web.json_response({"name": name})
         return await self._run(request, act)
 
     async def _state(self, request: web.Request) -> web.Response:
