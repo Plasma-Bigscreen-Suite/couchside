@@ -9,7 +9,8 @@ does: `GET /auth/verify?required_access=standard` (or `elevated`) with the phone
 `X-Forwarded-For`. A `200` lets the phone join; a `403` keeps it out; anything else means
 "Guest verification is unavailable" and the guest can try again. The check is repeated on every
 action that changes something, so a device revoked in the portal stops being able to act within a
-few seconds.
+few seconds. If the portal also says whose device it let in (the optional `X-Guest-Name` header,
+see [The guest's name](#the-guests-name)), the guest joins under that name without typing one.
 
 Addresses below are examples (RFC 1918 / RFC 5737): guest VLAN `10.0.20.0/24`, TV `192.168.1.40`,
 reverse proxy `192.0.2.10`.
@@ -23,6 +24,7 @@ reverse proxy `192.0.2.10`.
 - [What happens when](#what-happens-when)
 - [Design decisions](#design-decisions)
 - [Access level and guest name](#access-level-and-guest-name)
+- [The guest's name](#the-guests-name)
 - [Privacy](#privacy)
 - [Checking it on the real network](#checking-it-on-the-real-network)
 
@@ -45,6 +47,8 @@ From the portal's source (`portal/app/routes/forwardauth.py`, `app/forwardauth.p
 - `503` when the neighbour lookup or the database fails ("access is denied, never assumed").
 - Cookies, the session and every other client header are ignored; `X-Forwarded-Uri` is ignored.
 - Elevated access "is not an admin role anywhere".
+- Today's portal sends no name. The small portal change described in
+  [The guest's name](#the-guests-name) adds the owner's name to the `200` as `X-Guest-Name`.
 
 ## Settings on the TV
 
@@ -143,7 +147,7 @@ The answer of the **selected** check only (Couchside never asks both):
 
 | Portal answer | On join | On a later action |
 |---|---|---|
-| `200` with `X-Guest-Access` (standard, elevated or outside-untrusted-networks) | joins | allowed; the pass is remembered for 5 s for that address |
+| `200` with `X-Guest-Access` (standard, elevated or outside-untrusted-networks) | joins (under the portal's name if it gives one, see [The guest's name](#the-guests-name)) | allowed; the pass is remembered for 5 s for that address |
 | `403` | "This phone isn't allowed to join: sign in to the guest Wi-Fi first, or ask the host" — no session | the guest leaves the party at once (admin rights too); the phone goes back to the join screen with that message; they can join again once the portal allows it |
 | `400`, `503`, `500` or any other status | "Guest verification is unavailable" with **Try again** — no session | the action is refused with "Guest verification is unavailable"; the guest stays in the party |
 | a redirect (`3xx`) | as above (redirects are never followed) | as above |
@@ -151,7 +155,8 @@ The answer of the **selected** check only (Couchside never asks both):
 | timeout (the configured seconds, connection included), connection refused, reset, not HTTP | as above | as above |
 | the phone's address can't be told (see above) | as above, no request is made | as above |
 
-Checked actions: joining, search, add, skip, boost, entering an admin code and every admin tool.
+Checked actions: joining, asking for the guest's name (`api/name`), search, add, skip, boost,
+entering an admin code and every admin tool.
 Reading the page and the queue (`state`, artwork, the live-update socket) isn't checked: phones
 poll `state` every few seconds and it changes nothing. A phone that is turned away gets "Enter your
 name first" from `state` and sees the join screen.
@@ -189,21 +194,117 @@ make anyone an "elevated guest" and Couchside never calls both endpoints. The po
 `X-Guest-Access` value is only required to be one of the documented three (a sign that the portal
 answered) and goes to the debug log; it is not shown anywhere.
 
-**Guest name:** the guest types their name after the check passes, as before, and "Added by"
-uses it. The portal has no lookup of a name for one device or address that Couchside could
-legitimately call. Its API (`portal/app/routes/api.py`, README "Portal API") needs a bearer token
-from `API_TOKENS` and a caller inside `ADMIN_ALLOWED_NETWORKS`; the only way to a name would be
-`GET /api/devices`, which returns **every** device with its owner's name, MAC address and current IP
-(`app/devices.py device_payload`), and the same token can approve, revoke and block devices. That
-is far more than Couchside needs, and the TV would have to hold a Home Assistant-level credential,
-so it is not used.
+**Guest name:** separate from access. A name comes only with a pass, from the same answer
+(see the next section); it never lets anyone in, never changes what a guest may do, and never
+makes anyone an admin. Couchside doesn't call anyone an "elevated guest".
+
+## The guest's name
+
+The owner asked that a phone the portal approves gets its name automatically. Couchside reads it
+from the same `/auth/verify` answer that lets the phone in; nothing else is asked and no
+credential is needed.
+
+### What the portal sends (the header contract)
+
+On a `200` for a device it **identified** (`X-Guest-Access: standard` or `elevated`) whose
+owner has a name, the portal adds:
+
+```text
+X-Guest-Name: Maya%20Chen
+```
+
+- the owner's (person's) display name, whitespace collapsed, at most 100 characters,
+  **percent-encoded UTF-8**: only ASCII letters, digits, `-._~` and `%XX` (Python's
+  `urllib.parse.quote(name, safe="")`), so non-ASCII names survive HTTP headers;
+- exactly once; never on a `403`, `400` or `503`, never with
+  `X-Guest-Access: outside-untrusted-networks` (no device was looked up there), never for a device
+  without an owner;
+- read from the database on every check, like the level: a renamed person gets the new name on
+  the next check, a revoked or blocked device gets a `403` and no name.
+
+The portal change is small: `decide()` in `app/forwardauth.py` already loads the device's owner; it
+returns their `display_name` with an allowed decision, and `app/routes/forwardauth.py` adds the
+header. It is kept as a ready-to-apply patch with tests next to the portal (not in this repository).
+Traefik passes the header on to a protected site only if it is listed in the middleware's
+`authResponseHeaders`; it is never shown to the visitor.
+
+**Why the person's name, not the device's.** The person's `display_name` comes from the owner's
+address book (CardDAV) and the guest proved who they are to sign in (phone number and birthday, or
+the owner's approval). The device's name is `nickname or hostname`: the nickname is typed by the
+guest when they register the device, the host name is whatever the phone announces over DHCP, so
+either could say anything ("Maya's iPhone" on Sam's phone). "Maya's Phone" would add nothing true
+to the person's name and doesn't fit the 24 characters a guest name has on the TV. So no
+`X-Guest-Device` header is defined: Couchside wouldn't use it.
+
+### What Couchside does with it
+
+- It reads `X-Guest-Name` only on a `200` with `X-Guest-Access: standard` or `elevated` and ignores
+  it on every other answer.
+- It decodes strictly: one header, only unreserved characters and `%XX`, valid UTF-8, at most 1024
+  characters. Anything else (two headers, `+`, a stray `%`, raw non-ASCII, bytes that aren't UTF-8)
+  means **no name**, never a guess, and the pass still counts: a name never decides access.
+- It cleans the name for display: Unicode NFC; line breaks, tabs and other spaces become one space;
+  control characters, bidi overrides and isolates, zero-width and other invisible format
+  characters are dropped; at most 24 characters (the limit for a typed name), cut at a word where it
+  can be. An empty result is no name.
+- It is plain text everywhere: the guest page sets it with `textContent` only (the page has no
+  `innerHTML`), and every text on the TV uses `Text.PlainText`. `<b>Maya</b>` shows as those
+  characters.
+- Nothing about it is logged, and it isn't kept anywhere but on the guest (like a typed name).
+  A remembered 5-second pass carries no name: only a fresh answer does.
+
+### `GET /g/<token>/api/name`
+
+Which name this phone would join under without typing one:
+
+| Situation | Answer |
+|---|---|
+| check on, portal lets the phone in and names it | `200 {"name": "Maya Chen"}` |
+| check on, portal lets it in without a usable name (today's portal, a device without an owner, a phone outside the guest networks, a malformed header) | `200 {"name": null}` |
+| check on, portal says no | `403 {"error": …, "code": "portal_denied"}` |
+| check on, portal can't answer, or the phone's address can't be told | `503 {"error": …, "code": "verification_unavailable"}` |
+| check off | `200 {"name": null}`, nobody is asked |
+| wrong or old party link | `403`, nobody is asked |
+
+It is about **the caller's own address** only, worked out exactly as for every check (the socket's
+peer, or `X-Forwarded-For` only from a trusted reverse proxy). It takes no address, name or device
+parameter, and the portal is asked afresh every time (never from the 5-second pass). It is rate
+limited like joining (10 at once, then one every 6 s per connecting address). It doesn't need a
+device id and changes nothing.
+
+### Joining under it: automatic and fixed
+
+- When the page opens, it asks `api/name`. With a name it joins straight away under it ("Hi Maya
+  Chen"); the name field is hidden and the join screen, if it shows (after an error), says
+  "You'll show up on the TV as Maya Chen". Without a name the page is as before: the saved name
+  joins automatically, or the guest types one.
+- The name is **fixed**, not prefilled-and-editable. The owner asked for it to be automatic, and
+  an editable field would make it a suggestion that a guest could change into anything, which is no
+  better than typing. The server enforces this: on joining it asks the portal afresh, and when the
+  portal names the phone, that name is used and whatever the phone posted is ignored, so a guest
+  can't claim another person's name by posting it. Without a portal name, the posted name is
+  required and checked as before.
+- A **typed** name can't be the name another guest has from the portal (compared ignoring case):
+  "Someone else at the party has that name — pick another". Two phones of the same person, both
+  named by the portal, may share it.
+- The name is set when joining. A guest whose address changes is checked again for access (see
+  "Bound to the verified address") but keeps their name; joining again (reloading the page) takes
+  the portal's current name.
+- A revoked device gets `403` from `api/name` at once (no remembered name), and leaves the party on
+  its next action as before.
+
+With the check **off**, `api/name` answers `{"name": null}` without asking anyone and joining works
+exactly as before.
 
 ## Privacy
 
 The only data Couchside sends to the portal is the phone's IP address, as the single value of
 `X-Forwarded-For`, in a `GET` to the fixed URL. It doesn't send the guest's name, device id, cookies,
 headers, query or body; it keeps no cookies from the portal and ignores proxy settings from the
-environment. It reads only the status code and the `X-Guest-Access` header.
+environment. It reads only the status code and the `X-Guest-Access` and `X-Guest-Name` headers.
+
+The name goes only to the phone it belongs to (`api/name`, the join answer) and, like every guest
+name, to the TV and to the other guests' pages as "Added by" and in the admins' guest list.
 
 ## Checking it on the real network
 
@@ -225,7 +326,16 @@ network, with **Guest Wi-Fi check** on and the TV in the portal's `TRUSTED_PROXI
    design) and joins as a plain guest.
 7. **Revoke** a joined guest's device in the portal: within about 10 s their next add or skip
    sends them back to the join screen.
-8. Confirm the TV sees phones' real guest addresses: with a guest phone's page open, `ss -tn
+8. **Automatic name** (portal with the `X-Guest-Name` change): from the TV,
+   `curl -si -H 'X-Forwarded-For: <a registered guest phone's address>' '<portal>/auth/verify?required_access=standard' | grep -i x-guest`
+   shows `X-Guest-Access` and `X-Guest-Name` with the owner's name encoded. That phone, opening
+   the QR link, joins as "Hi <name>" without a name field, and the TV's queue says "Added by <name>".
+9. **Name of someone with an accent or emoji** in the address book (for example "Zoë"): shows
+   correctly on the phone and on the TV.
+10. **Portal without the change** (or a phone on the home LAN, or a device without an owner): the
+    name field appears as before.
+11. **Revoke** a named guest's device: reloading their page shows the sign-in message, not their name.
+12. Confirm the TV sees phones' real guest addresses: with a guest phone's page open, `ss -tn
    'sport = :8780'` on the TV must list the phone's guest-network address (`10.0.20.x`), not the
    router's or a proxy's (see "The TV must see the phone's real guest-network address"). Behind a
    reverse proxy, list the proxy under **Trusted reverse proxies** instead.

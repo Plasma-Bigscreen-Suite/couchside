@@ -147,6 +147,9 @@ guest Wi-Fi portal lets it in: Couchside asks the portal's `/auth/verify` about 
 address (standard or elevated check). It never grants admin, and only the phone's address is
 sent. The portal must list this TV in its `TRUSTED_PROXIES`; see
 [docs/guest-portal.md](docs/guest-portal.md) for the setup on both sides and what that means.
+If the portal also names the person whose phone it let in (its optional `X-Guest-Name` answer
+header), the guest joins under that name without typing one; otherwise they type a name as
+before. The name is only ever text on the TV and the page, and grants nothing.
 
 The other screens:
 
