@@ -47,6 +47,7 @@
   .link { background: none; color: var(--accent); padding: 8px 0; min-height: 0; font-weight: 600; }
   .vol { display: flex; align-items: center; gap: 12px; }
   .vol b { min-width: 3ch; text-align: center; font-size: 20px; }
+  .notice { background: #3a1d24; border-radius: 12px; padding: 10px 14px; margin: 12px 0 0; }
 </style>
 </head>
 <body>
@@ -54,9 +55,14 @@
   <section id="join" class="hidden">
     <h1>Add songs to the party</h1>
     <form id="joinForm" class="card">
-      <label for="name" class="s">Your name (shown on the TV next to your songs)</label>
-      <input id="name" maxlength="24" autocomplete="nickname" placeholder="Name" required>
-      <div style="margin-top:12px"><button type="submit">Join</button></div>
+      <div id="nameField">
+        <label for="name" class="s">Your name (shown on the TV next to your songs)</label>
+        <input id="name" maxlength="24" autocomplete="nickname" placeholder="Name" required>
+      </div>
+      <p id="asName" class="hidden"></p>
+      <p id="joinMsg" class="notice hidden" role="alert"></p>
+      <div style="margin-top:12px"><button type="submit">Join</button>
+        <button id="retry" type="button" class="ghost hidden">Try again</button></div>
     </form>
   </section>
 
@@ -151,6 +157,7 @@
     if (!r.ok) {
       const err = new Error(data.error || "Something went wrong");
       err.status = r.status;
+      err.code = data.code || "";   // the guest Wi-Fi check: portal_denied / verification_unavailable
       throw err;
     }
     return data;
@@ -185,15 +192,76 @@
     return row;
   }
 
-  function showJoin() {
+  // What the join screen says when the guest Wi-Fi check (if the host turned it on) didn't let
+  // this phone in. Only "unavailable" offers Try again: a denial needs the guest Wi-Fi sign-in.
+  // BEGIN joinProblem
+  function joinProblem(err) {
+    if (err && err.code === "verification_unavailable")
+      return { message: "Guest verification is unavailable", retry: true };
+    if (err && err.code === "portal_denied")
+      return { message: err.message || "This phone isn't allowed to join", retry: false };
+    return null;
+  }
+  // END joinProblem
+
+  // The name the guest Wi-Fi portal gave this phone (null: the guest types one). It is the
+  // portal's: the server ignores a name posted alongside it, so the page doesn't offer to edit it.
+  let portalName = null;
+
+  // BEGIN portalNameOf
+  function portalNameOf(answer) {
+    const n = answer && answer.name;
+    return typeof n === "string" && n.trim() ? n : null;
+  }
+  // END portalNameOf
+
+  function showNameField() {
+    $("nameField").classList.toggle("hidden", !!portalName);
+    $("name").required = !portalName;
+    $("asName").textContent = portalName ? "You'll show up on the TV as " + portalName : "";
+    $("asName").classList.toggle("hidden", !portalName);
+  }
+
+  // Asks the server which name this phone gets from the guest Wi-Fi portal; a portal that
+  // turns the phone away (or can't answer) is thrown, like on joining.
+  async function loadPortalName() {
+    try { portalName = portalNameOf(await call("GET", "name")); }
+    catch (e) { portalName = null; if (joinProblem(e)) throw e; }
+    finally { showNameField(); }
+  }
+
+  function showJoin(err) {
     $("app").classList.add("hidden");
     $("join").classList.remove("hidden");
-    $("name").value = store.get("couchside-name") || "";
+    $("name").value = $("name").value || store.get("couchside-name") || "";
+    const problem = joinProblem(err);
+    $("joinMsg").textContent = problem ? problem.message : "";
+    $("joinMsg").classList.toggle("hidden", !problem);
+    $("retry").classList.toggle("hidden", !(problem && problem.retry));
+  }
+
+  // The portal no longer lets this phone in: back to the join screen, saying why.
+  function portalDenied(e) {
+    if (e.code !== "portal_denied") return false;
+    showJoin(e);
+    return true;
+  }
+
+  // Join under the portal's name if it gives one, else under the typed (or saved) one. `quiet`:
+  // the page just opened, so a failure shows the join screen instead of a message.
+  async function start(typed, quiet) {
+    try {
+      await loadPortalName();
+      if (!portalName && !typed) return showJoin();
+      await join(portalName ? "" : typed);
+    } catch (e) {
+      if (quiet || joinProblem(e)) showJoin(e); else toast(e.message);
+    }
   }
 
   async function join(name) {
     const r = await call("POST", "join", { deviceId, name });
-    store.set("couchside-name", r.name);
+    if (!portalName) store.set("couchside-name", r.name);
     $("join").classList.add("hidden");
     $("app").classList.remove("hidden");
     $("hello").textContent = "Hi " + r.name;
@@ -326,6 +394,7 @@
       await refresh();
     } catch (e) {
       if (e.status === 400 && /name first/i.test(e.message)) return showJoin();
+      if (portalDenied(e)) return;
       toast(e.message);
       btn.disabled = false;
     }
@@ -337,7 +406,7 @@
     box.replaceChildren(el("div", "empty", "Searching…"));
     let res;
     try { res = await call("GET", "search", { deviceId, q }); }
-    catch (e) { box.replaceChildren(el("div", "empty", e.message)); return; }
+    catch (e) { if (!portalDenied(e)) box.replaceChildren(el("div", "empty", e.message)); return; }
     box.replaceChildren();
     if (!res.results.length) box.append(el("div", "empty", "No songs found"));
     for (const song of res.results) {
@@ -374,7 +443,12 @@
 
   $("joinForm").onsubmit = async (ev) => {
     ev.preventDefault();
-    try { await join($("name").value); } catch (e) { toast(e.message); }
+    await start($("name").value);
+  };
+  $("retry").onclick = async () => {
+    $("retry").disabled = true;
+    await start($("name").value);
+    $("retry").disabled = false;
   };
   $("searchForm").onsubmit = (ev) => {
     ev.preventDefault();
@@ -396,7 +470,7 @@
       $("code").value = "";
       toast("You're an admin now", true);
       await refresh();
-    } catch (e) { toast(e.message); }
+    } catch (e) { if (!portalDenied(e)) toast(e.message); }
   };
   $("volDown").onclick = () => act($("volDown"), "admin/volume", { step: -5 });
   $("volUp").onclick = () => act($("volUp"), "admin/volume", { step: 5 });
@@ -409,8 +483,7 @@
       act($("skip"), "skip", { currentItemId: last.nowPlaying.itemId }, "Skipped");
   };
 
-  const saved = store.get("couchside-name");
-  if (saved) join(saved).catch(() => showJoin()); else showJoin();
+  start(store.get("couchside-name") || "", true);
 })();
 </script>
 </body>

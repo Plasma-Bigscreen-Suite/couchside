@@ -120,3 +120,52 @@ def test_only_the_newest_search_results_stay_addable():
     assert "library://track/new" in g.offered
     assert "library://track/100" in g.offered
     assert "library://track/101" not in g.offered
+
+
+def test_check_join_refuses_what_join_refuses_without_joining():
+    s = GuestSession()
+    assert s.check_join("device-abcdef12", "  Sam ") == "Sam" and s.guests == {}
+    for dev, name in (("bad", "Sam"), ("device-abcdef12", ""), ("device-abcdef12", "x" * 25), (None, "Sam")):
+        with pytest.raises(GuestError):
+            s.check_join(dev, name)
+
+
+def test_forget_lets_the_guest_go_without_a_ban_and_keeps_their_credits():
+    s = GuestSession()
+    g = s.join("device-abcdef12", "Sam")
+    g.admin = True
+    s.note_added(g, "item1", now=0)
+    s.forget(g)
+    assert s.guests == {} and s.added_by("item1") == "Sam" and not s.is_banned(g.device_id)
+    s.forget(g)                                 # already gone: nothing happens
+    again = s.join("device-abcdef12", "Sam")
+    assert again is not g and again.admin is False and again.verified_ip is None
+
+
+# --- names from the guest Wi-Fi portal --------------------------------------------------------
+def test_check_device_checks_only_the_phone():
+    s = session()
+    s.check_device(DEV)
+    for bad_dev in ("short", None, 5):
+        with pytest.raises(GuestError, match="recognised"):
+            s.check_device(bad_dev)
+    s.remove(s.join(DEV, "Sam").public_id)
+    with pytest.raises(GuestError, match="removed"):
+        s.check_device(DEV)
+
+
+def test_a_typed_name_cannot_be_another_guests_portal_name():
+    s = session()
+    maya = s.join(DEV, "Maya Chen", verified=True)
+    assert maya.name_verified
+    with pytest.raises(GuestError, match="has that name"):
+        s.join("device-other0001", "maya chen")
+    assert "device-other0001" not in s.guests
+    # the phone itself may type its own name (the portal stopped naming it): no longer verified
+    assert not s.join(DEV, "Maya Chen").name_verified
+    s.join(DEV, "Maya Chen", verified=True)
+    # the same person's other phone, named by the portal too, is fine
+    assert s.join("device-other0002", "Maya Chen", verified=True).name == "Maya Chen"
+    # typed names may repeat as before
+    s.join("device-other0003", "Sam")
+    assert s.join("device-other0004", "Sam").name == "Sam"

@@ -33,6 +33,12 @@ class AppSettings:
     guest_public_url: str | None = None
     # the guest page's port on this TV; not 8765, which Bigscreen Bridge uses
     guest_port: int = 8780
+    # Optional check of joining guests against the guest Wi-Fi portal (docs/guest-portal.md)
+    guest_portal_enabled: bool = False
+    guest_portal_url: str = "http://guest-wifi-portal:8080"
+    guest_portal_access: str = "standard"      # standard | elevated: the portal check to pass
+    guest_portal_timeout: int = 3              # seconds, 1..10
+    guest_trusted_proxies: str = ""            # reverse proxies whose X-Forwarded-For counts; "" = none
     autostart_requested: bool = False
     # Not Sendspin's default (8927/8928) so it can't clash with another Sendspin on the host.
     sendspin_port: int = 8937
