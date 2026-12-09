@@ -282,3 +282,65 @@ def test_client_ip_uses_the_configured_proxies():
     gate = PortalGate(gp.PortalConfig(gp.DEFAULT_URL, trusted_proxies=PROXY))
     assert gate.client_ip("192.0.2.10", ["10.0.20.5"]) == "10.0.20.5"
     assert gate.client_ip("10.0.20.6", ["10.0.20.5"]) == "10.0.20.6"
+
+
+# --- the guest's name from the portal ---------------------------------------------------------
+@pytest.mark.parametrize("header,name", [
+    ("Maya%20Chen", "Maya Chen"),
+    ("maya", "maya"),
+    ("Zo%C3%AB%20%F0%9F%8E%89", "Zoë 🎉"),                               # UTF-8, an emoji
+    ("Zoe%CC%88", "Zoë"),                                               # combined to one character
+    ("%E2%80%AEnehC%20ayaM", "nehC ayaM"),                              # a bidi override is dropped
+    ("%E2%81%A6Maya%E2%81%A9%E2%80%8B", "Maya"),                        # isolates, zero-width space
+    ("Maya%07%1B%5B31m%00", "Maya[31m"),                                # control characters dropped
+    ("%20%20Maya%0A%0D%09Chen%C2%A0%E2%80%A8x%20", "Maya Chen x"),      # breaks and odd spaces: one space
+    ("%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E", None),                 # "(" isn't percent-encoded: strict
+    ("%3Cimg%20src%3Dx%3E", "<img src=x>"),                             # plain text, shown as such
+    ("Maximilian%20Alexander%20Habsburg", "Maximilian Alexander"),      # cut at a word
+    ("Maximilian%20Alexander%20von%20Habsburg", "Maximilian Alexander von"),  # ends on a word
+    ("A" * 30, "A" * 24),                                               # one long word: cut
+    ("abcdefghijklmnopqrstuvw%20xyz", "abcdefghijklmnopqrstuvw"),       # the 24th is a space
+])
+def test_guest_name_is_decoded_and_cleaned(header, name):
+    got = gp.guest_name([header])
+    assert got == name
+    if got is not None:
+        assert len(got) <= gp.NAME_LENGTH and all(c.isprintable() for c in got) and got == got.strip()
+
+
+@pytest.mark.parametrize("values", [
+    [], ["Maya%20Chen", "Maya%20Chen"],              # none, or more than one
+    [""], ["   "], ["%E2%80%AE%E2%80%8B"], ["%20%0A"],  # nothing left to show
+    ["Maya Chen"], ["Maya+Chen"], ["Maya%2"], ["%ZZ"], ["%"], ["Maya%"],  # not strictly encoded
+    ["%FF"], ["Maya%C3"], ["%C0%AE"], ["%ED%A0%80"],  # not UTF-8 (overlong, a surrogate)
+    ["Zoë"],                                        # raw non-ASCII
+    ["A" * 1025],                                   # absurdly long
+    [None], [b"Maya"],
+])
+def test_malformed_guest_name_is_no_name(values):
+    assert gp.guest_name(values) is None
+
+
+def test_name_only_comes_with_a_pass_for_an_identified_device():
+    name = ["Maya%20Chen"]
+    assert gp.classify(200, "standard", name) == Answer(Verdict.ALLOWED, "standard", "Maya Chen")
+    assert gp.classify(200, "elevated", name).guest_name == "Maya Chen"
+    assert gp.classify(200, "standard").guest_name is None          # a portal that sends none
+    # a client outside the guest networks wasn't identified: a name there is ignored
+    assert gp.classify(200, "outside-untrusted-networks", name) == \
+        Answer(Verdict.ALLOWED, "outside-untrusted-networks", None)
+    assert gp.classify(403, "standard", name) is gp.DENIED
+    assert gp.classify(200, None, name) is gp.UNAVAILABLE
+    assert gp.classify(503, None, name) is gp.UNAVAILABLE
+    # a malformed name is no name, and still a pass: the name never decides access
+    assert gp.classify(200, "standard", ["%FF"]) == Answer(Verdict.ALLOWED, "standard", None)
+
+
+async def test_a_remembered_pass_has_no_name():
+    answers = {"10.0.20.5": Answer(Verdict.ALLOWED, "standard", "Maya Chen")}
+    gate, asked, _ = gate_with(answers)
+    assert (await gate.check("10.0.20.5", fresh=True)).guest_name == "Maya Chen"
+    assert (await gate.check("10.0.20.5")) == Answer(Verdict.ALLOWED)   # from memory: no name kept
+    assert len(asked) == 1
+    answers["10.0.20.5"] = gp.DENIED                                    # revoked
+    assert (await gate.check("10.0.20.5", fresh=True)).guest_name is None

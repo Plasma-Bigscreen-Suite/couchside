@@ -53,6 +53,8 @@ class Guest:
     admin: bool = False
     # the address the guest Wi-Fi portal last let in for this phone (None: not checked yet)
     verified_ip: str | None = None
+    # the name came from the guest Wi-Fi portal (the person it identified), not typed by the guest
+    name_verified: bool = False
     # shown in lists; the device id is the phone's secret and never leaves the server
     public_id: str = field(default_factory=lambda: secrets.token_urlsafe(9))
     # songs this guest's own searches returned: the only URIs they may add
@@ -103,19 +105,28 @@ class GuestSession:
         self.cancel_admin_code()
 
     # --- guests ---------------------------------------------------------------------
-    def check_join(self, device_id: str, name: str) -> str:
-        """What `join` refuses, without joining; the clean name."""
+    def check_device(self, device_id: str) -> None:
+        """What `join` refuses about the phone itself (not its name)."""
         if not isinstance(device_id, str) or not _DEVICE_ID.match(device_id):
             raise GuestError("This phone couldn't be recognised — reload the page")
         if device_id in self._banned:
             raise GuestError("The host removed you from this party")
+
+    def check_join(self, device_id: str, name: str) -> str:
+        """What `join` refuses, without joining; the clean name."""
+        self.check_device(device_id)
         name = (name or "").strip() if isinstance(name, str) else ""
         if not name or len(name) > MAX_NAME or any(not c.isprintable() for c in name):
             raise GuestError(f"Enter a name (up to {MAX_NAME} characters)")
         return name
 
-    def join(self, device_id: str, name: str) -> Guest:
+    def join(self, device_id: str, name: str, verified: bool = False) -> Guest:
+        """`verified`: the name is the one the guest Wi-Fi portal gave for this phone. A typed
+        name can't be one that another guest has from the portal."""
         name = self.check_join(device_id, name)
+        if not verified and any(g.name_verified and g.device_id != device_id
+                                and g.name.casefold() == name.casefold() for g in self.guests.values()):
+            raise GuestError("Someone else at the party has that name — pick another")
         guest = self.guests.get(device_id)
         if guest is None:
             if len(self.guests) >= MAX_GUESTS:
@@ -123,6 +134,7 @@ class GuestSession:
             guest = self.guests[device_id] = Guest(device_id, name)
         else:
             guest.name = name
+        guest.name_verified = verified
         return guest
 
     def guest(self, device_id: str) -> Guest:

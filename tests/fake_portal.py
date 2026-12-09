@@ -10,6 +10,11 @@
 - `mode` makes it misbehave: "down" (503), "error" (500), "bad-request" (400), "redirect" (302),
   "slow" (answers late),
   "garbage" (not HTTP at all), "no-header" (200 without X-Guest-Access).
+- A device whose address is in `names` also gets `X-Guest-Name` on its 200: the person's name,
+  percent-encoded UTF-8, as the portal change in docs/guest-portal.md sends it. `name_mode` changes
+  that: "omit" (no header, as today's portal), "raw" (the text as is, not encoded), "twice" (the
+  header two times), "outside" (a name for clients outside the guest networks too, from
+  `names["outside"]`), "on-denial" (a name on a 403 too). Otherwise a denial carries no name.
 Every request is kept in `requests` (method, path, query, headers, peer).
 """
 
@@ -17,9 +22,10 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, quote
 
 from aiohttp import web
+from multidict import CIMultiDict
 
 LEVELS = ("standard", "elevated")
 
@@ -29,6 +35,8 @@ class FakePortal:
         self.trusted = [ipaddress.ip_network(n) for n in trusted]
         self.untrusted = [ipaddress.ip_network(n) for n in untrusted]
         self.devices: dict[str, str] = {}      # ip -> "standard" | "elevated"
+        self.names: dict[str, str] = {}        # ip -> the owner's display name
+        self.name_mode = ""
         self.mode = ""
         self.delay = 5.0
         self.requests: list[dict] = []
@@ -76,14 +84,33 @@ class FakePortal:
         if self.mode == "no-header":
             return web.Response(text="ok", headers=headers)
         if not self._in(client, self.untrusted):
-            outside = {**headers, "X-Guest-Access": "outside-untrusted-networks"}
+            outside = CIMultiDict({**headers, "X-Guest-Access": "outside-untrusted-networks"})
+            if self.name_mode == "outside":
+                outside.add("X-Guest-Name", quote(self.names["outside"], safe=""))
             return web.Response(text="ok", headers=outside)
         level = self.devices.get(client)
         if level is None:
-            return web.Response(status=403, text="not registered")
+            return web.Response(status=403, text="not registered", headers=self._denial_name(client))
         if LEVELS.index(level) < LEVELS.index(required):
-            return web.Response(status=403, text="no permission")
-        return web.Response(text="ok", headers={**headers, "X-Guest-Access": level})
+            return web.Response(status=403, text="no permission", headers=self._denial_name(client))
+        allowed = CIMultiDict({**headers, "X-Guest-Access": level})
+        allowed.extend(self._name(client))
+        return web.Response(text="ok", headers=allowed)
+
+    def _denial_name(self, client) -> CIMultiDict:
+        return self._name(client) if self.name_mode == "on-denial" else CIMultiDict()
+
+    def _name(self, client) -> CIMultiDict:
+        """The X-Guest-Name header(s) for a device on a pass, as `name_mode` says."""
+        name = self.names.get(client)
+        out = CIMultiDict()
+        if name is None or self.name_mode == "omit":
+            return out
+        value = name if self.name_mode == "raw" else quote(name, safe="")
+        out.add("X-Guest-Name", value)
+        if self.name_mode == "twice":
+            out.add("X-Guest-Name", value)
+        return out
 
     async def login(self, request: web.Request) -> web.Response:
         self.requests.append({"path": request.path})

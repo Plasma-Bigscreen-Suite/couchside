@@ -12,6 +12,11 @@ any other status, a redirect, an answer that isn't the portal's) is "unavailable
 it, and the guest can try again. Access level and guest name are separate: a 200 says only that the
 chosen level's check passed (clients outside the portal's guest networks pass every check), so no
 level is shown or inferred from it, and it never touches Couchside's admin rights.
+
+A portal that knows whose device it let in may add that person's name to its 200 (`X-Guest-Name`,
+percent-encoded UTF-8; see docs/guest-portal.md, "The guest's name"). It is display text only: it is
+read only beside a `standard` or `elevated` pass, cleaned by `guest_name`, and anything malformed is
+no name. It never lets anyone in or changes what they may do.
 """
 
 from __future__ import annotations
@@ -21,10 +26,14 @@ import contextlib
 import enum
 import ipaddress
 import logging
+import re
 import time
+import unicodedata
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
-from urllib.parse import urlsplit
+from urllib.parse import unquote_to_bytes, urlsplit
+
+from couchside.core.guests import MAX_NAME
 
 log = logging.getLogger(__name__)
 
@@ -43,6 +52,13 @@ MAX_IN_FLIGHT = 16           # different addresses checked at once; more are "un
 # The portal's own statement on a 200. Required as a sign that the portal answered (and not some
 # other web server at that address); it is never shown as a guest level.
 PORTAL_STATEMENTS = ("standard", "elevated", "outside-untrusted-networks")
+# Statements that mean "the portal found this device and its owner": only these may carry a name.
+IDENTIFIED = ("standard", "elevated")
+NAME_HEADER = "X-Guest-Name"
+NAME_LENGTH = MAX_NAME      # characters, as for a typed guest name
+_NAME_RAW_LIMIT = 1024      # header characters; longer is malformed, not cut
+# Strict percent-encoding: unreserved characters and %XX only (what the portal's quote(safe="") sends).
+_PERCENT_ENCODED = re.compile(r"(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+")
 
 UNAVAILABLE_MESSAGE = "Guest verification is unavailable"
 DENIED_MESSAGE = ("This phone isn't allowed to join: sign in to the guest Wi-Fi first, "
@@ -63,6 +79,8 @@ class Answer:
     verdict: Verdict
     # the portal's X-Guest-Access header on a 200, for the log only (never a guest level)
     portal_statement: str | None = None
+    # the person the portal identified (its X-Guest-Name, cleaned); display text, never access
+    guest_name: str | None = None
 
 
 UNAVAILABLE = Answer(Verdict.UNAVAILABLE)
@@ -175,11 +193,41 @@ def resolve_client_ip(peer: str | None, forwarded_for: Iterable[str],
 
 
 # --- the portal's answer ---------------------------------------------------------------------
-def classify(status: int, statement: str | None) -> Answer:
+def guest_name(values: Iterable[str]) -> str | None:
+    """The name from the portal's X-Guest-Name header values, as plain text to show, or None.
+
+    Exactly one value, strictly percent-encoded UTF-8 (anything else is None, never a guess).
+    Line breaks, tabs and other spaces become one space; control characters, bidi overrides and
+    every other invisible format character are dropped; at most NAME_LENGTH characters, cut at a
+    word where it can be."""
+    values = list(values)
+    if len(values) != 1 or not isinstance(values[0], str):
+        return None
+    raw = values[0].strip()
+    if len(raw) > _NAME_RAW_LIMIT or not _PERCENT_ENCODED.fullmatch(raw):
+        return None
+    try:
+        text = unquote_to_bytes(raw).decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    text = unicodedata.normalize("NFC", text)
+    kept = "".join(" " if c.isspace() else c for c in text if c.isspace() or c.isprintable())
+    name = " ".join(kept.split())
+    if len(name) > NAME_LENGTH:
+        cut = name[:NAME_LENGTH]
+        if name[NAME_LENGTH] != " " and " " in cut:
+            cut = cut.rsplit(" ", 1)[0]
+        name = cut.rstrip()
+    return name or None
+
+
+def classify(status: int, statement: str | None, names: Iterable[str] = ()) -> Answer:
     """200 with the portal's X-Guest-Access is a pass, 403 a denial, anything else unavailable
-    (a 200 without the header isn't the portal speaking)."""
+    (a 200 without the header isn't the portal speaking). A name is read only on a pass for a
+    device the portal identified (not for clients outside its guest networks)."""
     if status == 200 and statement in PORTAL_STATEMENTS:
-        return Answer(Verdict.ALLOWED, statement)
+        name = guest_name(names) if statement in IDENTIFIED else None
+        return Answer(Verdict.ALLOWED, statement, name)
     if status == 403:
         return DENIED
     return UNAVAILABLE
@@ -232,7 +280,8 @@ class PortalGate:
         return resolve_client_ip(peer, forwarded_for, trusted)
 
     async def check(self, ip: str, fresh: bool = False) -> Answer:
-        """`fresh`: don't use a remembered pass (a join, or a phone that changed address)."""
+        """`fresh`: don't use a remembered pass (a join, or a phone that changed address). Only a
+        fresh answer carries the portal's name for the guest: a remembered pass has none."""
         if self.config is None:
             return UNAVAILABLE
         until = self._passed.get(ip)
@@ -267,7 +316,7 @@ class PortalGate:
     async def _request(self, ip: str) -> Answer:
         """GET base + fixed path + fixed query; the only header of ours is X-Forwarded-For with
         the one address. No cookies (none kept), no redirects, no proxy from the environment, and
-        nothing the phone sent."""
+        nothing the phone sent. Reads the status, X-Guest-Access and X-Guest-Name, nothing else."""
         import aiohttp
 
         if self._http is None:
@@ -275,7 +324,7 @@ class PortalGate:
                                                headers={"User-Agent": "Couchside"})
         async with self._http.get(self.config.url, headers={"X-Forwarded-For": ip},
                                   allow_redirects=False) as r:
-            return classify(r.status, r.headers.get("X-Guest-Access"))
+            return classify(r.status, r.headers.get("X-Guest-Access"), r.headers.getall(NAME_HEADER, []))
 
     async def close(self) -> None:
         http, self._http = self._http, None
