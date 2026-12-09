@@ -752,6 +752,36 @@ def type_into(h, field, text, enter=True):
         h.press(Qt.Key.Key_Return)
 
 
+def test_settings_editors_have_names_and_passwords_stay_private(h):
+    from PySide6.QtGui import QAccessible
+
+    page = h.load("SetupPage")
+    open_category(h, page, "Music Assistant")
+    fields = [i for i in h.items() if i.inherits("QQuickTextInput") and i.isVisible()]
+    assert len(fields) == 2
+    for field, label in zip(fields, ("Server address", "Access token"), strict=True):
+        accessible = QAccessible.queryAccessibleInterface(field)
+        assert accessible is not None
+        assert accessible.role() == QAccessible.Role.EditableText
+        assert accessible.text(QAccessible.Text.Name) == label
+        if label == "Access token":
+            assert accessible.state().passwordEdit
+            field.setProperty("text", "audit-secret")
+            assert accessible.state().passwordEdit
+            assert "audit-secret" not in accessible.text(QAccessible.Text.Value)
+
+
+def test_search_editor_has_a_stable_accessible_name(h):
+    from PySide6.QtGui import QAccessible
+
+    h.load("LibraryPage")
+    fields = [i for i in h.items() if i.inherits("QQuickTextInput") and i.isVisible()]
+    assert len(fields) == 1
+    accessible = QAccessible.queryAccessibleInterface(fields[0])
+    assert accessible is not None
+    assert accessible.text(QAccessible.Text.Name) == "Search music"
+
+
 def test_settings_text_fields_save_on_enter(h):
     page = h.load("SetupPage")
     open_category(h, page, "Guest mode")

@@ -435,3 +435,11 @@ the separately supervised Sendspin process alone.
 Local IPC trusts the logged-in Unix user. This endpoint has no remote JavaScript,
 shell, URL navigation, token access or playback commands. Network access goes
 through Bigscreen Bridge's authenticated API.
+
+### Shared TV text editing
+
+Settings and search use the same TvTextField, based on Qt Quick Controls TextField. It supplies
+stable accessible labels and one shared policy for physical-keyboard input and consuming Enter
+exactly once; each page retains its own navigation, validation and save/search action. Existing
+password echo modes and sensitive-data hints remain in place. This removes repeated editor key
+handlers without introducing a new toolkit or changing Music Assistant, Sendspin or settings.
