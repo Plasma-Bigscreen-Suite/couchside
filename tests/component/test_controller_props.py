@@ -1969,3 +1969,67 @@ async def test_released_on_quit(hold_ctl):
     hold_ctl.on_application_state(ACTIVE)
     await hold_ctl.close()
     assert hold_ctl._ambient_hold.closed and not hold_ctl._ambient_hold.held
+
+
+# --- the guest Wi-Fi portal check ---------------------------------------------------------------
+def test_guest_portal_check_is_off_by_default(ctl):
+    assert not ctl.guestPortalEnabled and ctl._portal_gate is None
+    assert ctl.guestPortalUrl == "http://guest-wifi-portal:8080" and ctl.guestPortalAccess == "standard"
+    assert ctl.guestPortalTimeout == 3 and ctl.guestTrustedProxies == ""
+    assert ctl.guestPortalCheckUrl == "http://guest-wifi-portal:8080/auth/verify?required_access=standard"
+    # the server the controller makes is told "off"
+    server = ctl._make_guest_server()
+    assert server._portal() is None
+
+
+async def test_guest_portal_settings_are_validated_saved_and_used(ctl):
+    from couchside.core.settings import load_settings
+    changed = []
+    ctl.guestChanged.connect(lambda: changed.append(1))
+    ctl.toggleGuestPortal()
+    gate = ctl._portal_gate
+    assert ctl.guestPortalEnabled and gate is not None and changed
+    assert gate.config.url == "http://guest-wifi-portal:8080/auth/verify?required_access=standard"
+    assert ctl._make_guest_server()._portal() is gate
+    ctl.cycleGuestPortalAccess()
+    assert ctl.guestPortalAccess == "elevated" and ctl._portal_gate.config.required_access == "elevated"
+    assert ctl.guestPortalCheckUrl.endswith("required_access=elevated")
+    ctl.cycleGuestPortalAccess()
+    assert ctl.guestPortalAccess == "standard"
+    ctl._settings.guest_portal_access = "bogus"          # hand-edited: back to the first level
+    ctl.cycleGuestPortalAccess()
+    assert ctl.guestPortalAccess == "standard"
+    seen = []
+    for _ in range(5):
+        ctl.cycleGuestPortalTimeout()
+        seen.append(ctl.guestPortalTimeout)
+    assert seen == [5, 10, 1, 2, 3] and ctl._portal_gate.config.timeout == 3.0
+    ctl.setGuestPortalUrl("portal.example:8443")
+    assert ctl.guestPortalUrl == "http://portal.example:8443"
+    ctl.setGuestPortalUrl("http://u:p@evil.example")
+    assert ctl.guestPortalUrl == "http://portal.example:8443" and "user name" in ctl.toast
+    ctl.setGuestPortalUrl("")
+    assert ctl.guestPortalUrl == "http://guest-wifi-portal:8080"
+    ctl.setGuestTrustedProxies("192.0.2.10 10.9.0.0/16")
+    assert ctl.guestTrustedProxies == "192.0.2.10, 10.9.0.0/16"
+    assert len(ctl._portal_gate.config.trusted_proxies) == 2
+    ctl.setGuestTrustedProxies("0.0.0.0/0")
+    assert ctl.guestTrustedProxies == "192.0.2.10, 10.9.0.0/16" and "every address" in ctl.toast
+    saved = load_settings()
+    assert (saved.guest_portal_enabled, saved.guest_portal_url, saved.guest_trusted_proxies) == \
+        (True, "http://guest-wifi-portal:8080", "192.0.2.10, 10.9.0.0/16")
+    ctl.toggleGuestPortal()
+    assert not ctl.guestPortalEnabled and ctl._portal_gate is None
+    await asyncio.sleep(0.01)        # old gates closed in the background
+    await ctl.close()
+
+
+async def test_hand_edited_bad_portal_settings_let_nobody_in(tmp_path, monkeypatch, qt_app):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    from couchside.core.guest_portal import Verdict
+    from couchside.ui.controller import AppController
+    c = AppController(AppSettings(guest_portal_enabled=True, guest_portal_url="ftp://x"))
+    assert c._portal_gate is not None and c._portal_gate.config is None
+    assert (await c._portal_gate.check("10.0.20.5")).verdict is Verdict.UNAVAILABLE
+    assert c.guestPortalCheckUrl == ""
+    await c.close()

@@ -9,7 +9,16 @@ import time
 
 from PySide6.QtCore import Property, QObject, Qt, QTimer, Signal, Slot
 
-from couchside.core import audio_devices, crossfade, library, logbuffer, queue, speakers, updates
+from couchside.core import (
+    audio_devices,
+    crossfade,
+    guest_portal,
+    library,
+    logbuffer,
+    queue,
+    speakers,
+    updates,
+)
 from couchside.core.admin_actions import AdminHost
 from couchside.core.beat import TempoTracker
 from couchside.core.connection import Connection, ConnState
@@ -133,6 +142,7 @@ class AppController(QObject):
         self._guest_last_current: str | None = None
         self._guest_url = ""
         self._qr_rows: list[str] = []
+        self._portal_gate = self._build_portal_gate()   # None: the guest Wi-Fi check is off
         self._raw_lyrics: list = []          # LyricLine list as found, current song
         self._raw_english = False
         self._translation: list[str] | None = None
@@ -202,6 +212,8 @@ class AppController(QObject):
         """Release network resources on shutdown."""
         if self._guest_server is not None:
             await self._guest_server.stop()
+        if self._portal_gate is not None:
+            await self._portal_gate.close()
         self._pulse_timer.stop()   # it would keep calling into a controller being torn down
         self._pulse.stop()
         if self._updater is not None and hasattr(self._updater, "close"):
@@ -869,7 +881,95 @@ class AppController(QObject):
                            # behind a reverse proxy every phone has the proxy's address
                            limit_per_address=lambda: not self._settings.guest_public_url,
                            get_admin_host=self._admin_host,
-                           on_admin_event=self._on_admin_event)
+                           on_admin_event=self._on_admin_event,
+                           get_portal=lambda: self._portal_gate)
+
+    # --- guest Wi-Fi portal check ----------------------------------------------------
+    def _build_portal_gate(self) -> guest_portal.PortalGate | None:
+        try:
+            config = guest_portal.config_from_settings(self._settings)
+        except ValueError as e:
+            # only a hand-edited settings file gets here: nobody joins until it is fixed
+            log.warning("guest portal settings are not valid (%s): every check fails", e)
+            return guest_portal.PortalGate(None)
+        return guest_portal.PortalGate(config) if config is not None else None
+
+    def _portal_changed(self) -> None:
+        save_settings(self._settings)
+        old, self._portal_gate = self._portal_gate, self._build_portal_gate()
+        if old is not None:
+            self._spawn(old.close())
+        self.guestChanged.emit()
+
+    @Property(bool, notify=guestChanged)
+    def guestPortalEnabled(self) -> bool:
+        return self._settings.guest_portal_enabled
+
+    @Slot()
+    def toggleGuestPortal(self) -> None:
+        self._settings.guest_portal_enabled = not self._settings.guest_portal_enabled
+        self._portal_changed()
+
+    @Property(str, notify=guestChanged)
+    def guestPortalUrl(self) -> str:
+        return self._settings.guest_portal_url
+
+    @Slot(str)
+    def setGuestPortalUrl(self, text: str) -> None:
+        try:
+            url = guest_portal.normalize_url(text)
+        except ValueError as e:
+            self._set_toast(str(e))
+            self.guestChanged.emit()   # the field shows the address in use again
+            return
+        self._settings.guest_portal_url = url
+        self._portal_changed()
+
+    @Property(str, notify=guestChanged)
+    def guestPortalAccess(self) -> str:
+        return self._settings.guest_portal_access
+
+    @Slot()
+    def cycleGuestPortalAccess(self) -> None:
+        levels = guest_portal.ACCESS_LEVELS
+        now = self._settings.guest_portal_access
+        self._settings.guest_portal_access = levels[(levels.index(now) + 1) % len(levels)] \
+            if now in levels else levels[0]
+        self._portal_changed()
+
+    @Property(int, notify=guestChanged)
+    def guestPortalTimeout(self) -> int:
+        return self._settings.guest_portal_timeout
+
+    @Slot()
+    def cycleGuestPortalTimeout(self) -> None:
+        later = [t for t in guest_portal.TIMEOUTS if t > self._settings.guest_portal_timeout]
+        self._settings.guest_portal_timeout = later[0] if later else guest_portal.TIMEOUTS[0]
+        self._portal_changed()
+
+    @Property(str, notify=guestChanged)
+    def guestPortalCheckUrl(self) -> str:
+        """The address the TV asks, shown in Settings ("" when the settings don't validate)."""
+        try:
+            st = self._settings
+            return guest_portal.verify_url(st.guest_portal_url, st.guest_portal_access)
+        except ValueError:
+            return ""
+
+    @Property(str, notify=guestChanged)
+    def guestTrustedProxies(self) -> str:
+        return self._settings.guest_trusted_proxies
+
+    @Slot(str)
+    def setGuestTrustedProxies(self, text: str) -> None:
+        try:
+            nets = guest_portal.parse_networks(text)
+        except ValueError as e:
+            self._set_toast(str(e))
+            self.guestChanged.emit()
+            return
+        self._settings.guest_trusted_proxies = guest_portal.format_networks(nets)
+        self._portal_changed()
 
     # --- admins ----------------------------------------------------------------------
     def _admin_host(self) -> AdminHost | None:
