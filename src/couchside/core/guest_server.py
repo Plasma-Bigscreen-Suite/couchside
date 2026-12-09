@@ -43,6 +43,7 @@ log = logging.getLogger(__name__)
 PORT = 8780   # the default; Settings can change it (8765 is Bigscreen Bridge's)
 MAX_BODY = 16 * 1024
 MAX_SOCKETS = 100             # open WebSockets (each phone holds one)
+SOCKETS_PER_GUEST = 3         # a phone with a second tab, or a reload before the old one is gone
 DEVICES_PER_ADDRESS = 3       # on the LAN: phones per network address (stops one phone
                               # posing as many guests); off behind a reverse proxy
 MAX_IMAGE = 2 * 1024 * 1024
@@ -123,7 +124,8 @@ class GuestServer:
         self._port = port
         self._clock = clock
         self._on_change = on_change or (lambda: None)
-        self._sockets: weakref.WeakSet = weakref.WeakSet()
+        # open WebSocket -> the device id of the joined guest it belongs to
+        self._sockets: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
         self._sends: set[asyncio.Task] = set()   # kept until done (else they may be collected)
         self._runner: web.AppRunner | None = None
         self.app = web.Application(client_max_size=MAX_BODY)
@@ -506,18 +508,26 @@ class GuestServer:
         return await self._admin(request, act)
 
     async def _ws(self, request: web.Request) -> web.StreamResponse:
-        self._check_token(request)
+        """Live updates for a joined guest's phone (the page connects after joining). Only
+        joined guests, and only a few sockets each, so nobody who merely saw the link can
+        take every place."""
+        session = self._check_token(request)
+        guest = session.guests.get(request.query.get("deviceId", ""))
+        if guest is None:
+            return self._error(400, "Enter your name first")
         if len(self._sockets) >= MAX_SOCKETS:
             return self._error(503, "Too many phones connected — the page will refresh on its own")
+        if sum(1 for d in list(self._sockets.values()) if d == guest.device_id) >= SOCKETS_PER_GUEST:
+            return self._error(429, "Too many pages open on this phone")
         ws = web.WebSocketResponse(heartbeat=30, max_msg_size=1024)
         await ws.prepare(request)
-        self._sockets.add(ws)
+        self._sockets[ws] = guest.device_id
         try:
             async for msg in ws:  # the phone only listens; ignore anything it sends
                 if msg.type == WSMsgType.ERROR:
                     break
         finally:
-            self._sockets.discard(ws)
+            self._sockets.pop(ws, None)
         return ws
 
     async def _img(self, request: web.Request) -> web.StreamResponse:
