@@ -120,3 +120,23 @@ def test_only_the_newest_search_results_stay_addable():
     assert "library://track/new" in g.offered
     assert "library://track/100" in g.offered
     assert "library://track/101" not in g.offered
+
+
+def test_check_join_refuses_what_join_refuses_without_joining():
+    s = GuestSession()
+    assert s.check_join("device-abcdef12", "  Sam ") == "Sam" and s.guests == {}
+    for dev, name in (("bad", "Sam"), ("device-abcdef12", ""), ("device-abcdef12", "x" * 25), (None, "Sam")):
+        with pytest.raises(GuestError):
+            s.check_join(dev, name)
+
+
+def test_forget_lets_the_guest_go_without_a_ban_and_keeps_their_credits():
+    s = GuestSession()
+    g = s.join("device-abcdef12", "Sam")
+    g.admin = True
+    s.note_added(g, "item1", now=0)
+    s.forget(g)
+    assert s.guests == {} and s.added_by("item1") == "Sam" and not s.is_banned(g.device_id)
+    s.forget(g)                                 # already gone: nothing happens
+    again = s.join("device-abcdef12", "Sam")
+    assert again is not g and again.admin is False and again.verified_ip is None

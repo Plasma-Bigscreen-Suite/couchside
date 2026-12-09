@@ -51,6 +51,8 @@ class Guest:
     boosts_used: int = 0
     last_add: float | None = None
     admin: bool = False
+    # the address the guest Wi-Fi portal last let in for this phone (None: not checked yet)
+    verified_ip: str | None = None
     # shown in lists; the device id is the phone's secret and never leaves the server
     public_id: str = field(default_factory=lambda: secrets.token_urlsafe(9))
     # songs this guest's own searches returned: the only URIs they may add
@@ -101,7 +103,8 @@ class GuestSession:
         self.cancel_admin_code()
 
     # --- guests ---------------------------------------------------------------------
-    def join(self, device_id: str, name: str) -> Guest:
+    def check_join(self, device_id: str, name: str) -> str:
+        """What `join` refuses, without joining; the clean name."""
         if not isinstance(device_id, str) or not _DEVICE_ID.match(device_id):
             raise GuestError("This phone couldn't be recognised — reload the page")
         if device_id in self._banned:
@@ -109,6 +112,10 @@ class GuestSession:
         name = (name or "").strip() if isinstance(name, str) else ""
         if not name or len(name) > MAX_NAME or any(not c.isprintable() for c in name):
             raise GuestError(f"Enter a name (up to {MAX_NAME} characters)")
+        return name
+
+    def join(self, device_id: str, name: str) -> Guest:
+        name = self.check_join(device_id, name)
         guest = self.guests.get(device_id)
         if guest is None:
             if len(self.guests) >= MAX_GUESTS:
@@ -179,6 +186,13 @@ class GuestSession:
         g.skips_used = g.boosts_used = 0
         g.last_add = None
         return g
+
+    def forget(self, guest: Guest) -> None:
+        """The guest Wi-Fi portal no longer lets this phone in: it leaves the party (and any
+        admin rights with it) but may join again once the portal allows it."""
+        if self.guests.get(guest.device_id) is guest:
+            del self.guests[guest.device_id]
+            self._former[guest.device_id] = guest.name
 
     def remove(self, public_id: str) -> Guest:
         """Forget the guest and keep them out until guest mode restarts; their songs stay
