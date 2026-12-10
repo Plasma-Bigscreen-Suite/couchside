@@ -4,7 +4,7 @@
 #   scripts/dev-deploy.sh --run      # … and (re)start the app on the TV screen
 set -euo pipefail
 
-TV="${COUCHSIDE_TV:-mediac@192.168.30.153}"
+TV="${COUCHSIDE_TV:-tv@tv.example}"
 APP_ID=io.github.shreyasajj.Couchside
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 

@@ -60,6 +60,8 @@ FocusScope {
         captionField.text = app.qrCaption
         publicUrlField.text = app.guestPublicUrl
         guestPortField.text = app.guestPort
+        portalUrlField.text = app.guestPortalUrl
+        proxiesField.text = app.guestTrustedProxies
         playerNameField.text = app.playerName
         app.loadAudioDevices()
         app.loadCrossfade()
@@ -68,7 +70,8 @@ FocusScope {
     // Back while a field is being edited: stop editing and keep what was typed (the same as
     // the keyboard's Enter, which is awkward to reach on Bigscreen's keyboard); stay on the page.
     function handleBack() {
-        for (const f of [urlField, tokenField, deeplField, libreField, captionField, publicUrlField, guestPortField, playerNameField])
+        for (const f of [urlField, tokenField, deeplField, libreField, captionField, publicUrlField, guestPortField,
+                          portalUrlField, proxiesField, playerNameField])
             if (f.editing) { f.stopEditing(); f.accepted(); return true }
         return false
     }
@@ -434,6 +437,54 @@ FocusScope {
                     inputMethodHints: Qt.ImhDigitsOnly
                     onAccepted: { app.setGuestPort(text); text = app.guestPort }
                 }
+                // Optional: only phones the guest Wi-Fi portal lets in may join (docs/guest-portal.md)
+                SettingRow {
+                    label: "Guest Wi-Fi check"
+                    value: app.guestPortalEnabled ? "On" : "Off"
+                    hint: app.guestPortalEnabled ? "Guests join only if the guest Wi-Fi portal lets their phone in"
+                                                 : "Off: anyone who scans the QR code can join"
+                    onActivated: app.toggleGuestPortal()
+                }
+                SettingRow {
+                    objectName: "portalAccessRow"
+                    visible: app.guestPortalEnabled
+                    label: "Portal check to pass"
+                    value: app.guestPortalAccess === "elevated" ? "Elevated" : "Standard"
+                    hint: "Which of the portal's checks a phone must pass. It never makes anyone an admin"
+                    onActivated: app.cycleGuestPortalAccess()
+                }
+                SettingRow {
+                    objectName: "portalTimeoutRow"
+                    visible: app.guestPortalEnabled
+                    label: "Portal check timeout"
+                    value: app.guestPortalTimeout + " s"
+                    hint: "No answer in time: the guest sees “Guest verification is unavailable” and can try again"
+                    onActivated: app.cycleGuestPortalTimeout()
+                }
+                Note {
+                    visible: app.guestPortalEnabled
+                    text: "Guest Wi-Fi portal address — this TV asks " + app.guestPortalCheckUrl
+                }
+                TvField {
+                    id: portalUrlField
+                    objectName: "portalUrlField"
+                    visible: app.guestPortalEnabled
+                    placeholderText: "http://guest-wifi-portal:8080"
+                    inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase
+                    onAccepted: { app.setGuestPortalUrl(text); text = app.guestPortalUrl }
+                }
+                Note {
+                    visible: app.guestPortalEnabled
+                    text: "Trusted reverse proxies — addresses or networks, only if phones reach this TV through a proxy; empty = trust none"
+                }
+                TvField {
+                    id: proxiesField
+                    objectName: "proxiesField"
+                    visible: app.guestPortalEnabled
+                    placeholderText: "e.g. 192.0.2.10"
+                    inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                    onAccepted: { app.setGuestTrustedProxies(text); text = app.guestTrustedProxies }
+                }
             }
 
             ColumnLayout {
@@ -626,7 +677,7 @@ FocusScope {
                 }
                 Note {
                     visible: app.lyricsTranslate && app.translateService === "libretranslate"
-                    text: "LibreTranslate address, e.g. http://192.168.30.3:5000"
+                    text: "LibreTranslate address, e.g. http://192.0.2.3:5000"
                 }
                 TvField {
                     id: libreField

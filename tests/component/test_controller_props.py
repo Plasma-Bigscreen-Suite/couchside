@@ -336,8 +336,8 @@ def test_unknown_lyrics_size_reads_as_medium(ctl):
 
 # --- lyrics language / translation ---------------------------------------------------
 
-PUNJABI = [LyricLine(1.0, "ਹਾਏ, ਨੀ old school ਜਿਹੀ ਏ"), LyricLine(2.0, ""), LyricLine(3.0, "ਲਾਲ ਗੱਲਾਂ")]
-ENGLISH = [LyricLine(1.0, "I will shelter you"), LyricLine(2.0, "For days, for weeks, for years")]
+PUNJABI = [LyricLine(1.0, "ਹਾਏ, ਨੀ old film ਵਰਗੀ ਏ"), LyricLine(2.0, ""), LyricLine(3.0, "ਮਿੱਠੀਆਂ ਗੱਲਾਂ")]
+ENGLISH = [LyricLine(1.0, "Alas, my love, you do me wrong"), LyricLine(2.0, "To cast me off discourteously")]
 
 
 class FakeTranslator:
@@ -359,7 +359,7 @@ async def lyrics_for(ctl, lines, uri="x://1"):
 
 async def test_romanized_by_default(ctl):
     await lyrics_for(ctl, PUNJABI)
-    assert [ln["text"] for ln in ctl.lyricLines] == ["hae, ni old school jihi e", "", "lal gallan"]
+    assert [ln["text"] for ln in ctl.lyricLines] == ["hae, ni old film vargi e", "", "mitthian gallan"]
     assert all(ln["sub"] == "" for ln in ctl.lyricLines)
 
 
@@ -367,7 +367,7 @@ async def test_original_keeps_script(ctl):
     await lyrics_for(ctl, PUNJABI)
     ctl.cycleLyricsLanguage()                     # romanized -> original
     assert ctl.lyricsLanguage == "original"
-    assert ctl.lyricLines[0]["text"] == "ਹਾਏ, ਨੀ old school ਜਿਹੀ ਏ"
+    assert ctl.lyricLines[0]["text"] == "ਹਾਏ, ਨੀ old film ਵਰਗੀ ਏ"
 
 
 async def test_english_only_hides_other_languages(ctl):
@@ -376,18 +376,18 @@ async def test_english_only_hides_other_languages(ctl):
     ctl.cycleLyricsLanguage()                     # -> english_only
     assert ctl.lyricsLanguage == "english_only" and not ctl.hasLyrics
     await lyrics_for(ctl, ENGLISH, uri="x://2")
-    assert ctl.hasLyrics and ctl.lyricLines[0]["text"] == "I will shelter you"
+    assert ctl.hasLyrics and ctl.lyricLines[0]["text"] == "Alas, my love, you do me wrong"
     ctl.cycleLyricsLanguage()                     # back to romanized
     assert ctl.lyricsLanguage == "romanized"
 
 
 async def test_translation_fills_lines_underneath(ctl, monkeypatch):
-    t = FakeTranslator(["Hey, not like old school", "", "red things"])
+    t = FakeTranslator(["Oh, like an old film", "", "sweet talk"])
     monkeypatch.setattr(ctl, "_translator", lambda: t)
     ctl.toggleLyricsTranslate()
     await lyrics_for(ctl, PUNJABI)
     await settle()
-    assert [ln["sub"] for ln in ctl.lyricLines] == ["Hey, not like old school", "", "red things"]
+    assert [ln["sub"] for ln in ctl.lyricLines] == ["Oh, like an old film", "", "sweet talk"]
     assert t.asked == [[ln.text for ln in PUNJABI]]  # the original text is translated
 
 
@@ -457,7 +457,7 @@ def guest_ctl(ctl, monkeypatch):
 
     def fake_lan_ip(probe=""):
         calls.append(probe)
-        return "192.168.30.153"
+        return "192.0.2.153"
     monkeypatch.setattr("couchside.ui.controller.lan_ip", fake_lan_ip)
     ctl._fake_server = fake
     ctl._lan_calls = calls
@@ -483,7 +483,7 @@ async def test_guest_mode_starts_server_and_rotates_link(guest_ctl):
     await settle_long()
     assert ctl.guestMode and ctl._fake_server.started == 1
     first = ctl.guestUrl
-    assert first.startswith("http://192.168.30.153:8780/g/") and first.endswith("/")
+    assert first.startswith("http://192.0.2.153:8780/g/") and first.endswith("/")
     ctl.toggleGuestMode()
     await settle_long()
     assert not ctl.guestMode and ctl._fake_server.stopped == 1 and ctl.guestUrl == ""
@@ -503,7 +503,7 @@ async def test_guest_port_is_a_setting_and_moves_a_running_server(guest_ctl):
     await settle_long()
     assert ctl.guestPort == 8790 and ctl._settings.guest_port == 8790
     assert ctl._fake_server.stopped == 1 and ctl._fake_server.started == 2   # moved
-    assert ctl.guestUrl.startswith("http://192.168.30.153:8790/g/") and ctl.guestMode
+    assert ctl.guestUrl.startswith("http://192.0.2.153:8790/g/") and ctl.guestMode
 
 
 @pytest.mark.parametrize("bad", ["80", "70000", "abc", "", "8937"])
@@ -1135,9 +1135,9 @@ def test_up_next_comes_from_the_queue(ctl):
     from dataclasses import replace
     assert ctl.nextTitle == "" and ctl.nextArtist == "" and ctl.nextArtUrl == ""
     ctl.playback.now_playing = replace(
-        ctl.playback.now_playing, next_title="Luna", next_artist="Bolier",
+        ctl.playback.now_playing, next_title="Maple Leaf Rag", next_artist="Scott Joplin",
         next_image_url="http://ma:8095/imageproxy/abc?size=512")
-    assert ctl.nextTitle == "Luna" and ctl.nextArtist == "Bolier"
+    assert ctl.nextTitle == "Maple Leaf Rag" and ctl.nextArtist == "Scott Joplin"
     assert ctl.nextArtUrl == "http://ma:8095/imageproxy/abc?size=256"
 
 
@@ -1244,11 +1244,11 @@ async def test_guest_link_waits_for_a_slow_worker_thread(guest_ctl, monkeypatch)
 
     def slow_lan_ip(probe=""):
         time.sleep(0.6)
-        return "192.168.30.153"
+        return "192.0.2.153"
     monkeypatch.setattr("couchside.ui.controller.lan_ip", slow_lan_ip)
     guest_ctl.toggleGuestMode()
     await settle_long()
-    assert guest_ctl.guestUrl.startswith("http://192.168.30.153:8780/g/")
+    assert guest_ctl.guestUrl.startswith("http://192.0.2.153:8780/g/")
 
 
 def test_edge_mode_and_visualizer_colours(ctl):
@@ -1969,3 +1969,67 @@ async def test_released_on_quit(hold_ctl):
     hold_ctl.on_application_state(ACTIVE)
     await hold_ctl.close()
     assert hold_ctl._ambient_hold.closed and not hold_ctl._ambient_hold.held
+
+
+# --- the guest Wi-Fi portal check ---------------------------------------------------------------
+def test_guest_portal_check_is_off_by_default(ctl):
+    assert not ctl.guestPortalEnabled and ctl._portal_gate is None
+    assert ctl.guestPortalUrl == "http://guest-wifi-portal:8080" and ctl.guestPortalAccess == "standard"
+    assert ctl.guestPortalTimeout == 3 and ctl.guestTrustedProxies == ""
+    assert ctl.guestPortalCheckUrl == "http://guest-wifi-portal:8080/auth/verify?required_access=standard"
+    # the server the controller makes is told "off"
+    server = ctl._make_guest_server()
+    assert server._portal() is None
+
+
+async def test_guest_portal_settings_are_validated_saved_and_used(ctl):
+    from couchside.core.settings import load_settings
+    changed = []
+    ctl.guestChanged.connect(lambda: changed.append(1))
+    ctl.toggleGuestPortal()
+    gate = ctl._portal_gate
+    assert ctl.guestPortalEnabled and gate is not None and changed
+    assert gate.config.url == "http://guest-wifi-portal:8080/auth/verify?required_access=standard"
+    assert ctl._make_guest_server()._portal() is gate
+    ctl.cycleGuestPortalAccess()
+    assert ctl.guestPortalAccess == "elevated" and ctl._portal_gate.config.required_access == "elevated"
+    assert ctl.guestPortalCheckUrl.endswith("required_access=elevated")
+    ctl.cycleGuestPortalAccess()
+    assert ctl.guestPortalAccess == "standard"
+    ctl._settings.guest_portal_access = "bogus"          # hand-edited: back to the first level
+    ctl.cycleGuestPortalAccess()
+    assert ctl.guestPortalAccess == "standard"
+    seen = []
+    for _ in range(5):
+        ctl.cycleGuestPortalTimeout()
+        seen.append(ctl.guestPortalTimeout)
+    assert seen == [5, 10, 1, 2, 3] and ctl._portal_gate.config.timeout == 3.0
+    ctl.setGuestPortalUrl("portal.example:8443")
+    assert ctl.guestPortalUrl == "http://portal.example:8443"
+    ctl.setGuestPortalUrl("http://u:p@evil.example")
+    assert ctl.guestPortalUrl == "http://portal.example:8443" and "user name" in ctl.toast
+    ctl.setGuestPortalUrl("")
+    assert ctl.guestPortalUrl == "http://guest-wifi-portal:8080"
+    ctl.setGuestTrustedProxies("192.0.2.10 10.9.0.0/16")
+    assert ctl.guestTrustedProxies == "192.0.2.10, 10.9.0.0/16"
+    assert len(ctl._portal_gate.config.trusted_proxies) == 2
+    ctl.setGuestTrustedProxies("0.0.0.0/0")
+    assert ctl.guestTrustedProxies == "192.0.2.10, 10.9.0.0/16" and "every address" in ctl.toast
+    saved = load_settings()
+    assert (saved.guest_portal_enabled, saved.guest_portal_url, saved.guest_trusted_proxies) == \
+        (True, "http://guest-wifi-portal:8080", "192.0.2.10, 10.9.0.0/16")
+    ctl.toggleGuestPortal()
+    assert not ctl.guestPortalEnabled and ctl._portal_gate is None
+    await asyncio.sleep(0.01)        # old gates closed in the background
+    await ctl.close()
+
+
+async def test_hand_edited_bad_portal_settings_let_nobody_in(tmp_path, monkeypatch, qt_app):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    from couchside.core.guest_portal import Verdict
+    from couchside.ui.controller import AppController
+    c = AppController(AppSettings(guest_portal_enabled=True, guest_portal_url="ftp://x"))
+    assert c._portal_gate is not None and c._portal_gate.config is None
+    assert (await c._portal_gate.check("10.0.20.5")).verdict is Verdict.UNAVAILABLE
+    assert c.guestPortalCheckUrl == ""
+    await c.close()

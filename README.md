@@ -39,7 +39,7 @@ On first launch Couchside:
    access tokens** and create a token.
 2. On the TV, enter it on the Connect page (OK opens the on-screen keyboard).
    Leave **Server address** empty to find the server automatically (mDNS), or type
-   an address such as `192.168.30.3` (`http://` and port `8095` are added).
+   an address such as `192.0.2.3` (`http://` and port `8095` are added).
 
 If Music Assistant asks to pair the TV, the pairing code is shown in large text
 on screen. Enter it in Music Assistant.
@@ -140,6 +140,16 @@ network); change it in Settings → Guests → **Guest page port** if something 
 (It used to be 8765, which Bigscreen Bridge now uses.) For HTTPS or access from outside, put a reverse proxy in front of it and set
 **Guest page public URL**; the proxy must pass WebSocket upgrades (`/g/<token>/api/ws`)
 — if it doesn't, phones fall back to polling every 3 s.
+
+**Guest Wi-Fi check (optional, off by default).** With Settings → Guest mode → **Guest Wi-Fi
+check** on, a phone may join (and keep adding, skipping and boosting) only while the owner's
+guest Wi-Fi portal lets it in: Couchside asks the portal's `/auth/verify` about the phone's
+address (standard or elevated check). It never grants admin, and only the phone's address is
+sent. The portal must list this TV in its `TRUSTED_PROXIES`; see
+[docs/guest-portal.md](docs/guest-portal.md) for the setup on both sides and what that means.
+If the portal also names the person whose phone it let in (its optional `X-Guest-Name` answer
+header), the guest joins under that name without typing one; otherwise they type a name as
+before. The name is only ever text on the TV and the page, and grants nothing.
 
 The other screens:
 
@@ -313,7 +323,7 @@ mockup the look follows is in `docs/design/`.
   `shellcheck scripts/*.sh`. The rules are in `pyproject.toml` under `[tool.ruff]`, each
   one left out with its reason.
 - **On the TV:** `scripts/dev-deploy.sh --run` syncs this checkout to the TV over
-  SSH (`COUCHSIDE_TV`, default `mediac@192.168.30.153`), rebuilds the Flatpak
+  SSH (`COUCHSIDE_TV`, default `tv@tv.example`), rebuilds the Flatpak
   (only the app module rebuilds) and starts it on screen.
 - **Python deps** for the Flatpak: `flatpak/requirements.in` lists what Couchside uses
   directly; `flatpak/requirements.txt` is the full pinned tree compiled from it with

@@ -1,10 +1,10 @@
 from couchside.core.discovery import MassServer, _dedupe, choose_server, parse_mass_service
 
 REAL_TXT = {
-    b"server_id": b"9cc41ff7c04e48e6a502301970c5af11",
+    b"server_id": b"5f0c2a9e7d3b4c1a8e6f0b2d4a7c9e13",
     b"server_version": b"2.10.9",
     b"schema_version": b"65",
-    b"base_url": b"http://192.168.30.3:8095",
+    b"base_url": b"http://192.0.2.3:8095",
     b"name": b"Music Assistant (d5369777-music-assistant)",
     b"external_url": None,
 }
@@ -13,9 +13,9 @@ REAL_TXT = {
 def test_parse_uses_base_url_txt():
     s = parse_mass_service(REAL_TXT, ["10.0.0.9"], 8095)
     assert s == MassServer(
-        server_id="9cc41ff7c04e48e6a502301970c5af11",
+        server_id="5f0c2a9e7d3b4c1a8e6f0b2d4a7c9e13",
         name="Music Assistant (d5369777-music-assistant)",
-        base_url="http://192.168.30.3:8095",
+        base_url="http://192.0.2.3:8095",
         version="2.10.9",
     )
 
@@ -104,7 +104,7 @@ async def test_discover_resolves_what_the_browser_finds(monkeypatch):
     monkeypatch.setattr("zeroconf.asyncio.AsyncServiceInfo", Info)
     monkeypatch.setattr("zeroconf.asyncio.AsyncServiceBrowser", Browser)
     servers = await discovery.discover_mass(timeout=0.01)
-    assert servers == [MassServer(server_id="9cc41ff7c04e48e6a502301970c5af11",
+    assert servers == [MassServer(server_id="5f0c2a9e7d3b4c1a8e6f0b2d4a7c9e13",
                                   name="Music Assistant (d5369777-music-assistant)",
                                   base_url="http://10.0.0.9:8095", version="2.10.9")]
     assert log == ["browser cancelled", "zeroconf closed"]

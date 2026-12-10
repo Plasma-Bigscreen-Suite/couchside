@@ -924,3 +924,33 @@ def test_a_sheet_closing_after_its_opener_went_away_does_not_lose_focus(h):
     QMetaObject.invokeMethod(h.sheet, "close")
     pump(0.05)
     assert h.view.activeFocusItem() is not None
+
+
+def test_settings_guest_wifi_check_rows(h):
+    """Off: one row. On: the check to pass, the timeout, the portal address and the trusted
+    proxies, all reachable with the remote."""
+    page = h.load("SetupPage")
+    open_category(h, page, "Guest mode")
+    extra = ("portalAccessRow", "portalTimeoutRow", "portalUrlField", "proxiesField")
+    assert not any(h.named(n).isVisible() for n in extra)
+    h.focus(h.with_text("Guest Wi-Fi check", "label"))
+    h.ok()
+    assert h.calls("toggleGuestPortal") and h.app.property("guestPortalEnabled") is True
+    pump(0.05)
+    assert all(h.named(n).isVisible() for n in extra)
+    assert h.shown("Guest Wi-Fi portal address — this TV asks "
+                   "http://guest-wifi-portal:8080/auth/verify?required_access=standard")
+    h.focus(h.named("portalAccessRow"))
+    h.ok()
+    assert h.calls("cycleGuestPortalAccess") and h.app.property("guestPortalAccess") == "elevated"
+    h.focus(h.named("portalTimeoutRow"))
+    h.ok()
+    assert h.calls("cycleGuestPortalTimeout")
+    type_into(h, h.named("portalUrlField"), "x")
+    type_into(h, h.named("proxiesField"), "192.0.2.10")
+    assert h.calls("setGuestPortalUrl") == [["setGuestPortalUrl", "http://guest-wifi-portal:8080x"]]
+    assert h.calls("setGuestTrustedProxies") == [["setGuestTrustedProxies", "192.0.2.10"]]
+    # Down from the check row walks into the new rows (focus never lost)
+    h.focus(h.with_text("Guest Wi-Fi check", "label"))
+    h.press(Qt.Key.Key_Down)
+    assert h.view.activeFocusItem().objectName() == "portalAccessRow"
