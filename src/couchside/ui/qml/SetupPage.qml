@@ -467,6 +467,7 @@ FocusScope {
                 }
                 TvField {
                     id: portalUrlField
+                    accessibleName: "Guest Wi-Fi portal address"
                     objectName: "portalUrlField"
                     visible: app.guestPortalEnabled
                     placeholderText: "http://guest-wifi-portal:8080"
@@ -479,6 +480,7 @@ FocusScope {
                 }
                 TvField {
                     id: proxiesField
+                    accessibleName: "Trusted reverse proxies"
                     objectName: "proxiesField"
                     visible: app.guestPortalEnabled
                     placeholderText: "e.g. 192.0.2.10"
