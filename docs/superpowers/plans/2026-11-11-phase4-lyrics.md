@@ -15,7 +15,7 @@
 ## Verified (2026-11-11)
 
 - MA 2.10.9 (schema 65): `metadata/get_track_lyrics` needs schema 101 → **not available**. Track objects do carry `metadata.lrc_lyrics` / `metadata.lyrics` (empty for the tracks checked); `music.get_item_by_uri(current_media.uri)` returns the track.
-- LRCLIB `GET https://lrclib.net/api/get?artist_name&track_name&album_name&duration` returns `syncedLyrics` (LRC `[mm:ss.xx] text`), `plainLyrics`, `instrumental`, `duration`; 404 when not found. `GET /api/search?track_name&artist_name` returns a list. MA artist strings join artists with `/` ("Martin Garrix/Saksham/Scott Quinn"); LRCLIB matches on the first artist.
+- LRCLIB `GET https://lrclib.net/api/get?artist_name&track_name&album_name&duration` returns `syncedLyrics` (LRC `[mm:ss.xx] text`), `plainLyrics`, `instrumental`, `duration`; 404 when not found. `GET /api/search?track_name&artist_name` returns a list. MA artist strings join artists with `/` ("Scott Joplin/Joseph Lamb/James Scott"); LRCLIB matches on the first artist.
 - LRCLIB asks clients to send a User-Agent naming the app: `Couchside/<version> (https://github.com/shreyasajj/couchside)`. No personal data is sent.
 
 ## Global Constraints
