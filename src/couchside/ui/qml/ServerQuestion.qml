@@ -18,7 +18,7 @@ Rectangle {
     function focusDefault() { notNow.forceActiveFocus() }
     Component.onCompleted: if (visible) focusDefault()   // already asking when the UI loads
 
-    // holds focus and swallows keys, so nothing behind it reacts; Back is a Shortcut
+    // holds focus and swallows keys, so nothing behind it reacts; Back is the window's
     Keys.onPressed: (event) => { event.accepted = true }
     MouseArea { anchors.fill: parent }
 
