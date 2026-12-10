@@ -10,7 +10,7 @@ from PySide6.QtCore import QCoreApplication, QUrl
 from PySide6.QtQuick import QQuickView
 
 QML = Path(__file__).parents[2] / "src/couchside/ui/qml/LyricsView.qml"
-LONG = ("ਨੀ ਬੋਤਲੇ Azul ਦੀਏ ਨਖਰਾ ਆ ਜਿਵੇਂ Don Julio forty two and the night keeps going on and on "
+LONG = ("ਸੁਣ ਮੇਰੀ ਗੱਲ ਤੂੰ ਅੱਜ ਦੀ ਰਾਤ ਨੀ ਪਤੰਗ ਦੇ ਵਾਂਗੂ the band keeps playing by the river on and on "
         "until the morning light comes back around again")
 
 
@@ -55,7 +55,7 @@ def test_short_line_keeps_full_size(view):
     root = view.rootObject()
     root.setProperty("refWidth", 1920)
     root.setProperty("size", "large")
-    root.setProperty("lines", [{"t": 0.0, "text": "I will shelter you"}])
+    root.setProperty("lines", [{"t": 0.0, "text": "Alas, my love"}])
     root.setProperty("position", 1.0)
     pump(0.6)
     item = first_line(root)
@@ -84,12 +84,12 @@ def test_sizes_and_centering(view):
 def test_translation_shows_under_the_line(view):
     root = view.rootObject()
     root.setProperty("refWidth", 1920)
-    root.setProperty("lines", [{"t": 0.0, "text": "hae, ni old school jihi e",
-                               "sub": "Hey, not like old school"}])
+    root.setProperty("lines", [{"t": 0.0, "text": "hae, ni old film vargi e",
+                               "sub": "Oh, like an old film"}])
     root.setProperty("position", 1.0)
     pump(0.5)
     line = first_line(root)
-    sub = [c for c in line.childItems() if c.property("text") == "Hey, not like old school"]
+    sub = [c for c in line.childItems() if c.property("text") == "Oh, like an old film"]
     assert sub and sub[0].property("visible")
     assert line.property("bottomPadding") > 0
     assert sub[0].property("font").pixelSize() < line.property("font").pixelSize()

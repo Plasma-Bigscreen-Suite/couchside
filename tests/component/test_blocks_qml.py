@@ -83,7 +83,7 @@ def test_up_next_hides_without_songs_lists_them_and_opens_the_queue(view):
     root = view.rootObject()
     card = child(view, "upNext")
     assert card.isVisible() is False
-    card.setProperty("rows", [{"title": "<b>Luna</b>", "subtitle": "Bolier", "imageUrl": "",
+    card.setProperty("rows", [{"title": "<b>Maple Leaf Rag</b>", "subtitle": "Scott Joplin", "imageUrl": "",
                                "trailing": "3:05"},
                               {"title": "Two", "subtitle": "", "imageUrl": "", "trailing": ""},
                               {"title": "Three", "subtitle": "", "imageUrl": "", "trailing": ""}])

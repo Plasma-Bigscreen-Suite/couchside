@@ -66,9 +66,9 @@ def test_card_without_uri_is_none():
 
 
 def test_playlist_and_album_subtitles():
-    pl = NS(name="Mix", uri="sp://pl/1", media_type=NS(value="playlist"), owner="Shre", image=None)
+    pl = NS(name="Mix", uri="sp://pl/1", media_type=NS(value="playlist"), owner="Robin", image=None)
     al = NS(name="LP", uri="sp://al/1", media_type=NS(value="album"), artist_str="Band", image=None)
-    assert to_card(client(), pl).subtitle == "Shre"
+    assert to_card(client(), pl).subtitle == "Robin"
     assert to_card(client(), al).subtitle == "Band"
 
 

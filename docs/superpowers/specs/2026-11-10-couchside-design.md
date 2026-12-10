@@ -25,11 +25,11 @@ launcher tile.
 - **TV box:** mini PC, x86_64, KDE neon User Edition 24.04, Qt 6.11.1,
   Plasma Bigscreen shell (`org.kde.plasma.bigscreen`), Kirigami and
   Bigscreen QML modules present, PipeWire running (`pw-cat`, `wpctl`
-  available). Reachable at `ssh mediac@192.168.30.153` (key auth works).
+  available). Reachable at `ssh tv@tv.example` (key auth works).
   Python 3.12.3. PySide6 6.11.1 from neon packages (only `qtcore` installed
   today). `uv` and `sendspin` not installed.
 - **Music Assistant:** server 2.10.9, schema 65, Home Assistant add-on on a
-  Raspberry Pi (Home Assistant Yellow, CM4) at `http://192.168.30.3:8095`.
+  Raspberry Pi (Home Assistant Yellow, CM4) at `http://192.0.2.3:8095`.
   Advertised over mDNS as `_mass._tcp` (`mass.local:8095`); TXT records include
   `server_id`, `server_version`, `base_url`. Remote access is enabled, so
   token auth is expected to be required.

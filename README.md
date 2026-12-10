@@ -39,7 +39,7 @@ On first launch Couchside:
    access tokens** and create a token.
 2. On the TV, enter it on the Connect page (OK opens the on-screen keyboard).
    Leave **Server address** empty to find the server automatically (mDNS), or type
-   an address such as `192.168.30.3` (`http://` and port `8095` are added).
+   an address such as `192.0.2.3` (`http://` and port `8095` are added).
 
 If Music Assistant asks to pair the TV, the pairing code is shown in large text
 on screen. Enter it in Music Assistant.
@@ -323,7 +323,7 @@ mockup the look follows is in `docs/design/`.
   `shellcheck scripts/*.sh`. The rules are in `pyproject.toml` under `[tool.ruff]`, each
   one left out with its reason.
 - **On the TV:** `scripts/dev-deploy.sh --run` syncs this checkout to the TV over
-  SSH (`COUCHSIDE_TV`, default `mediac@192.168.30.153`), rebuilds the Flatpak
+  SSH (`COUCHSIDE_TV`, default `tv@tv.example`), rebuilds the Flatpak
   (only the app module rebuilds) and starts it on screen.
 - **Python deps** for the Flatpak: `flatpak/requirements.in` lists what Couchside uses
   directly; `flatpak/requirements.txt` is the full pinned tree compiled from it with
