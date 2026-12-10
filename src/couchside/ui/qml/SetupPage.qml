@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Controls as QQC2
 import "typing.js" as Typing
 
 // Settings in two panes: the sections on the left, the chosen section's rows on the right.
@@ -105,6 +104,7 @@ FocusScope {
     // A text field that edits only on OK (see the comment at the top).
     component TvField: FocusScope {
         id: tv
+        required property string accessibleName
         property alias text: input.text
         property alias placeholderText: input.placeholderText
         property alias echoMode: input.echoMode
@@ -131,16 +131,11 @@ FocusScope {
         Keys.onUpPressed: (event) => { if (!page.move(tv, false)) event.accepted = false }
         Keys.onDownPressed: page.move(tv, true)
         Keys.onLeftPressed: (event) => { if (tv.editing) event.accepted = false; else page.toCategories() }
-        QQC2.TextField {
+        TvTextField {
             id: input
+            accessibleName: tv.accessibleName
             anchors.fill: parent
             focus: false
-            // typing on a real keyboard: keep Bigscreen's on-screen keyboard out of the way
-            Keys.onPressed: (event) => { if (Typing.typed(event)) Typing.hideKeyboard() }
-            // A TextField passes Enter on to its parent after `accepted`, and the field would
-            // take it as "start editing" again: finish here and keep the key.
-            Keys.onReturnPressed: (event) => { accepted(); event.accepted = true }
-            Keys.onEnterPressed: (event) => { accepted(); event.accepted = true }
             activeFocusOnTab: false
             font.pixelSize: 32 * page.u
             color: Theme.text
@@ -345,12 +340,14 @@ FocusScope {
                 Note { text: "Server address" }
                 TvField {
                     id: urlField
+                    accessibleName: "Server address"
                     placeholderText: "Leave empty to find it automatically"
                     inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase
                 }
                 Note { text: "Access token — in the Music Assistant web app: Settings → your profile → Long-lived access tokens" }
                 TvField {
                     id: tokenField
+                    accessibleName: "Access token"
                     placeholderText: app.hasToken ? "Saved — leave empty to keep it" : "Press OK, then paste or type the token"
                     echoMode: TextInput.Password
                     inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText | Qt.ImhSensitiveData
@@ -419,12 +416,14 @@ FocusScope {
                 Note { text: "Text under the QR code" }
                 TvField {
                     id: captionField
+                    accessibleName: "QR code caption"
                     placeholderText: "Scan to add songs"
                     onAccepted: app.setQrCaption(text)
                 }
                 Note { text: "Guest page public URL — only if you put a reverse proxy (HTTPS) in front of this TV; leave empty for the local network" }
                 TvField {
                     id: publicUrlField
+                    accessibleName: "Guest page public URL"
                     placeholderText: "e.g. https://party.example.com"
                     inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase
                     onAccepted: app.setGuestPublicUrl(text)
@@ -432,6 +431,7 @@ FocusScope {
                 Note { text: "Guest page port — on this TV; phones need the new QR code after a change" }
                 TvField {
                     id: guestPortField
+                    accessibleName: "Guest page port"
                     objectName: "guestPortField"
                     placeholderText: "8780"
                     inputMethodHints: Qt.ImhDigitsOnly
@@ -467,6 +467,7 @@ FocusScope {
                 }
                 TvField {
                     id: portalUrlField
+                    accessibleName: "Guest Wi-Fi portal address"
                     objectName: "portalUrlField"
                     visible: app.guestPortalEnabled
                     placeholderText: "http://guest-wifi-portal:8080"
@@ -479,6 +480,7 @@ FocusScope {
                 }
                 TvField {
                     id: proxiesField
+                    accessibleName: "Trusted reverse proxies"
                     objectName: "proxiesField"
                     visible: app.guestPortalEnabled
                     placeholderText: "e.g. 192.0.2.10"
@@ -495,6 +497,7 @@ FocusScope {
                 Note { text: "Player name — how this TV appears in Music Assistant" }
                 TvField {
                     id: playerNameField
+                    accessibleName: "Player name"
                     placeholderText: "Living Room TV"
                     onAccepted: { app.setPlayerName(text); text = app.playerName }
                 }
@@ -667,6 +670,7 @@ FocusScope {
                 }
                 TvField {
                     id: deeplField
+                    accessibleName: "DeepL API key"
                     visible: app.lyricsTranslate && app.translateService === "deepl"
                     placeholderText: app.hasDeeplKey ? "Saved — press OK to replace it" : "Press OK to enter the key"
                     echoMode: TextInput.Password
@@ -679,6 +683,7 @@ FocusScope {
                 }
                 TvField {
                     id: libreField
+                    accessibleName: "LibreTranslate address"
                     visible: app.lyricsTranslate && app.translateService === "libretranslate"
                     placeholderText: "Press OK to enter the address"
                     inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase
