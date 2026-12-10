@@ -41,6 +41,13 @@ On first launch Couchside:
    Leave **Server address** empty to find the server automatically (mDNS), or type
    an address such as `192.0.2.3` (`http://` and port `8095` are added).
 
+The token is bound to the address of the server it was used with. If that server stops
+answering and discovery finds Music Assistant at another address, Couchside does not send
+the token there on its own: it asks on screen, naming both addresses. **Use this address**
+moves the token to the new address; **Not now** (or Back) sends nothing and is not asked
+again for that address until the app restarts. A typed **Server address** always wins and
+takes the token with it. Installs from before this ask once, about the first server found.
+
 If Music Assistant asks to pair the TV, the pairing code is shown in large text
 on screen. Enter it in Music Assistant.
 
@@ -50,6 +57,7 @@ Settings live in the Flatpak's sandbox:
 |------|-------|
 | App settings | `~/.var/app/io.github.shreyasajj.Couchside/config/couchside/settings.json` |
 | MA token (0600) | `~/.var/app/io.github.shreyasajj.Couchside/config/couchside/token` |
+| The token's server address (0600) | `~/.var/app/io.github.shreyasajj.Couchside/config/couchside/token_server.json` |
 | Sendspin settings + identity | `~/.var/app/io.github.shreyasajj.Couchside/config/sendspin/` |
 | Sendspin log | `~/.var/app/io.github.shreyasajj.Couchside/.local/state/couchside/sendspin.log` |
 | Login autostart | `~/.config/autostart/io.github.shreyasajj.Couchside.desktop` (created by the Background portal) |

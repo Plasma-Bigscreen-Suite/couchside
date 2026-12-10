@@ -66,8 +66,8 @@ FocusScope {
     // --- moving between screens ----------------------------------------------------------
     function currentItem() { return screen === "now" ? nowPage : loader.item }
     function overlayOpen() {
-        return pairing.visible || adminCode.visible || exitConfirm.visible || actionSheet.visible
-               || groupEditorOverlay.visible
+        return serverQuestion.visible || pairing.visible || adminCode.visible || exitConfirm.visible
+               || actionSheet.visible || groupEditorOverlay.visible
     }
     function focusScreen() {
         if (overlayOpen()) return
@@ -106,6 +106,7 @@ FocusScope {
         app.closeAdminCode()
     }
     function goBack() {
+        if (serverQuestion.visible) { app.answerServerQuestion(false); return }
         if (pairing.visible) { pairing.dismissedCode = app.pairingCode; return }
         if (adminCode.visible) { app.closeAdminCode(); return }
         if (exitConfirm.visible) { exitConfirm.close(); return }
@@ -292,6 +293,24 @@ FocusScope {
         property string dismissedCode: ""
         visible: app.pairingCode !== "" && app.pairingCode !== dismissedCode && shell.screen !== "settings"
         onVisibleChanged: if (visible) forceActiveFocus(); else shell.focusScreen()
+    }
+    // Send the Music Assistant token to another address? Over everything, until answered.
+    ServerQuestion {
+        id: serverQuestion
+        u: shell.u
+        z: 270
+        onVisibleChanged: {
+            if (visible) {
+                // a choice that was open behind it is dropped; the codes stay for later
+                exitConfirm.close()
+                actionSheet.close()
+                groupEditorOverlay.close()
+                volumePopup.close()
+                focusDefault()
+            } else if (pairing.visible) pairing.forceActiveFocus()
+            else if (adminCode.visible) adminCode.forceActiveFocus()
+            else shell.focusScreen()
+        }
     }
     AdminCodeOverlay {
         id: adminCode

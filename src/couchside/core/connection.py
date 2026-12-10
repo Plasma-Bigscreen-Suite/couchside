@@ -74,6 +74,7 @@ class Connection:
         self._sleep = sleep
         self.state = ConnState.IDLE
         self.client: ClientLike | None = None
+        self.url: str | None = None   # where the last attempt went (the token went with it)
         self._state_cbs: list[Callable[[ConnState], None]] = []
         self._event_cbs: list[Callable[[Any], None]] = []
         self._wake = asyncio.Event()
@@ -159,6 +160,7 @@ class Connection:
                 continue
 
             self._set_state(ConnState.RECONNECTING if self._ever_connected else ConnState.CONNECTING)
+            self.url = url
             client = self._factory(url, token)
             try:
                 await client.connect()
