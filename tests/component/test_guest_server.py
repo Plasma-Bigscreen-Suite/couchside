@@ -234,7 +234,7 @@ def test_lan_ip_never_loopback_when_a_lan_route_exists(monkeypatch):
             pass
     monkeypatch.setattr(gs.socket, "socket", FakeSock)
     assert gs.lan_ip("127.0.0.1") == "10.0.0.5"   # MA on this same box
-    assert gs.lan_ip("192.168.30.3") == "10.0.0.5"
+    assert gs.lan_ip("192.0.2.3") == "10.0.0.5"
 
 
 def test_the_rate_limiter_forgets_its_oldest_keys():
@@ -263,7 +263,7 @@ def test_loopback_and_no_network(monkeypatch):
             closed.append(self)
     closed = []
     monkeypatch.setattr(gs.socket, "socket", NoRoute)
-    assert gs.lan_ip("192.168.30.3") == "127.0.0.1"
+    assert gs.lan_ip("192.0.2.3") == "127.0.0.1"
     assert len(closed) == 3                          # every probe socket is closed
 
 
