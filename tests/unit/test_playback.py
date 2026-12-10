@@ -159,14 +159,14 @@ async def test_transport_noop_without_player():
 
 
 def test_now_playing_from_player_media():
-    media = NS(title="Midnight City", artist="M83", album="Hurry Up, We're Dreaming",
+    media = NS(title="Greensleeves", artist="Traditional", album="Old English Airs, Vol. 1",
                image_url="http://img/1.jpg")
     _, pb, _ = make([player(CID, state="playing", media=media)])
     pb.refresh()
     from dataclasses import replace
     # no timestamp in this media: it gets a local one (see test_missing_timestamp_*)
     assert replace(pb.now_playing, elapsed_at=0.0) == NowPlaying(
-        "Midnight City", "M83", "Hurry Up, We're Dreaming", "http://img/1.jpg", "playing")
+        "Greensleeves", "Traditional", "Old English Airs, Vol. 1", "http://img/1.jpg", "playing")
 
 
 def test_now_playing_none_when_nothing_loaded():
@@ -324,12 +324,12 @@ def test_controlled_speaker_falls_back_when_gone():
 
 def test_next_song_read_from_the_queue():
     q = queue()
-    q.next_item = NS(queue_item_id="n1", name="Bolier - Luna",
-                     media_item=NS(name="Luna", artist_str="Bolier",
-                                   image=NS(proxy_id=None, path="http://img/luna.jpg",
+    q.next_item = NS(queue_item_id="n1", name="Scott Joplin - Maple Leaf Rag",
+                     media_item=NS(name="Maple Leaf Rag", artist_str="Scott Joplin",
+                                   image=NS(proxy_id=None, path="http://img/rag.jpg",
                                             remotely_accessible=True)))
     np = make_playing(queue=q)
-    assert (np.next_title, np.next_artist, np.next_image_url) == ("Luna", "Bolier", "http://img/luna.jpg")
+    assert (np.next_title, np.next_artist, np.next_image_url) == ("Maple Leaf Rag", "Scott Joplin", "http://img/rag.jpg")
 
 
 def test_no_next_song_is_empty():
@@ -342,15 +342,15 @@ def test_no_next_song_is_empty():
 
 def test_next_song_artwork_that_cannot_be_read_is_left_out():
     class BrokenArt:
-        name, artist_str = "Luna", "Bolier"
+        name, artist_str = "Maple Leaf Rag", "Scott Joplin"
 
         @property
         def image(self):
             raise ValueError("bad image record")
     q = queue()
-    q.next_item = NS(queue_item_id="n3", name="Bolier - Luna", media_item=BrokenArt())
+    q.next_item = NS(queue_item_id="n3", name="Scott Joplin - Maple Leaf Rag", media_item=BrokenArt())
     np = make_playing(queue=q)
-    assert (np.next_title, np.next_artist, np.next_image_url) == ("Luna", "Bolier", None)
+    assert (np.next_title, np.next_artist, np.next_image_url) == ("Maple Leaf Rag", "Scott Joplin", None)
 
 
 def test_a_listener_that_raises_does_not_stop_the_others(caplog):

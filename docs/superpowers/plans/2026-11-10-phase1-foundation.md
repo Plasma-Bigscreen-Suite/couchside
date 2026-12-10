@@ -114,7 +114,7 @@ README.md                            install, configure, run, update, API notes
   - `async tail_log(path: Path, on_event: Callable[[PairingEvent, str], None], poll: float = 0.5) -> None` — follows the file from its current end, handles truncation (size shrinks → reopen from 0) and the file not existing yet.
 
 - [ ] **Step 1: Write tests**:
-  - `test_parse_uses_base_url_txt`: properties from the real server (`server_id=9cc41ff7c04e48e6a502301970c5af11`, `server_version=2.10.9`, `base_url=http://192.168.30.3:8095`, `name=Music Assistant (d5369777-music-assistant)`), addresses `["10.0.0.9"]` → `base_url == "http://192.168.30.3:8095"`, `version == "2.10.9"`.
+  - `test_parse_uses_base_url_txt`: properties from the real server (`server_id=5f0c2a9e7d3b4c1a8e6f0b2d4a7c9e13`, `server_version=2.10.9`, `base_url=http://192.0.2.3:8095`, `name=Music Assistant (d5369777-music-assistant)`), addresses `["10.0.0.9"]` → `base_url == "http://192.0.2.3:8095"`, `version == "2.10.9"`.
   - `test_parse_falls_back_to_address`: no `base_url` → `"http://10.0.0.9:8095"`.
   - `test_parse_returns_none_without_address_or_url`.
   - `test_discover_returns_all_servers`: feed two fake service infos with distinct ids plus a duplicate through the de-dup function (factor `_dedupe(servers: list[MassServer]) -> list[MassServer]`, keep first) → 2 servers.
@@ -124,7 +124,7 @@ README.md                            install, configure, run, update, API notes
   - `test_tail_reports_appended_lines` (write file, start tail, append a code line, event arrives within 2s); `test_tail_handles_truncation`.
 - [ ] **Step 2: Run** → fail.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** all tests → pass. Then live check from the Mac: `.venv/bin/python -c "import asyncio; from couchside.core.discovery import discover_mass; print(asyncio.run(discover_mass()))"` → one server with `base_url='http://192.168.30.3:8095'`.
+- [ ] **Step 4: Run** all tests → pass. Then live check from the Mac: `.venv/bin/python -c "import asyncio; from couchside.core.discovery import discover_mass; print(asyncio.run(discover_mass()))"` → one server with `base_url='http://192.0.2.3:8095'`.
 - [ ] **Step 5: Commit** `feat: MA discovery and Sendspin identity/pairing helpers`.
 
 ### Task 4: MA connection manager
@@ -220,7 +220,7 @@ README.md                            install, configure, run, update, API notes
 - Modules: `portaudio` (from source tarball, for `sounddevice`), `python-deps` (generated with `flatpak-pip-generator` for `music-assistant-client`, `zeroconf`, `qasync`, `sendspin==9.1.0` and their deps; prefer sdists/manylinux wheels that build offline), then `couchside` (type `dir`, `path: ..`, `pip install --no-deps --prefix=/app .`).
 - `.desktop`: `Name=Couchside`, `Comment=Music Assistant for your TV`, `Exec=couchside`, `Icon=io.github.shreyasajj.Couchside`, `Categories=AudioVideo;Audio;Player;`.
 - `scripts/install.sh` (on the TV box, no sudo): installs `org.flatpak.Builder`, `org.kde.Sdk//6.11`, `io.qt.PySide.BaseApp//6.11` from `flathub --user` if missing, builds with `flatpak run org.flatpak.Builder --user --install --force-clean build-dir flatpak/io.github.shreyasajj.Couchside.yml`, then prints how to launch. Idempotent.
-- `scripts/dev-deploy.sh`: rsync the repo (excluding `.venv`, `.git`, build dirs) to `mediac@192.168.30.153:~/couchside`, run the incremental build there (`--keep-build-dirs` reuse; only the `couchside` module rebuilds), and optionally launch on the TV with `flatpak run io.github.shreyasajj.Couchside` in the user's graphical session (`systemd-run --user` or the session env from `/proc/<plasmashell pid>/environ`).
+- `scripts/dev-deploy.sh`: rsync the repo (excluding `.venv`, `.git`, build dirs) to `tv@tv.example:~/couchside`, run the incremental build there (`--keep-build-dirs` reuse; only the `couchside` module rebuilds), and optionally launch on the TV with `flatpak run io.github.shreyasajj.Couchside` in the user's graphical session (`systemd-run --user` or the session env from `/proc/<plasmashell pid>/environ`).
 
 - [ ] **Step 1: Generate `python-deps.json`** (`flatpak-pip-generator` on the TV box inside `org.kde.Sdk`), commit it.
 - [ ] **Step 2: Run `scripts/install.sh` on the TV box** → `flatpak list --user | grep Couchside` shows the app.
