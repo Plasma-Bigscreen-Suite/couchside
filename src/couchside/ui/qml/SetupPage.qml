@@ -675,7 +675,7 @@ FocusScope {
                 }
                 Note {
                     visible: app.lyricsTranslate && app.translateService === "libretranslate"
-                    text: "LibreTranslate address, e.g. http://192.168.30.3:5000"
+                    text: "LibreTranslate address, e.g. http://192.0.2.3:5000"
                 }
                 TvField {
                     id: libreField
