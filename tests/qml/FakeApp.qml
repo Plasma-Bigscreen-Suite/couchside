@@ -36,6 +36,9 @@ QtObject {
     property bool hasToken: true
     property string serverUrl: ""
     property string pairingCode: ""
+    property bool serverQuestionShown: false
+    property string serverQuestionTitle: ""
+    property string serverQuestionText: ""
     property bool hasLocalPlayer: true
     property string title: "Neon Tide"
     property string artist: "Marisol Vega"
@@ -157,6 +160,7 @@ QtObject {
         return Math.floor(s / 60) + ":" + ("0" + (s % 60)).slice(-2)
     }
     function playPause() { record("playPause", arguments) }
+    function answerServerQuestion(useIt) { record("answerServerQuestion", arguments); serverQuestionShown = false }
     function next() { record("next", arguments) }
     function previous() { record("previous", arguments) }
     function toggleShuffle() { record("toggleShuffle", arguments) }
