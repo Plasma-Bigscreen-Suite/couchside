@@ -182,3 +182,34 @@ def test_a_failed_write_keeps_the_old_file_and_leaves_no_temporary_one(tmp_path,
     with pytest.raises(OSError, match="No space"):
         settings._atomic_write(path, "new")
     assert path.read_text() == "old" and [f.name for f in tmp_path.iterdir()] == ["settings.json"]
+
+
+def test_the_removed_portal_check_level_is_ignored_in_a_hand_edited_file(tmp_path):
+    import json
+
+    from couchside.core.settings import AppSettings, load_settings, save_settings
+    p = tmp_path / "settings.json"
+    p.write_text(json.dumps({"guest_portal_enabled": True, "guest_portal_access": "elevated",
+                             "guest_portal_timeout": 5}))
+    s = load_settings(p)
+    assert (s.guest_portal_enabled, s.guest_portal_timeout) == (True, 5)
+    assert not hasattr(s, "guest_portal_access") and not hasattr(AppSettings(), "guest_portal_access")
+    save_settings(s, p)
+    assert "guest_portal_access" not in json.loads(p.read_text())
+
+
+def test_the_portal_lookup_token_has_its_own_private_file(tmp_path, monkeypatch):
+    import json
+    import stat
+
+    from couchside.core.guest_portal import TOKEN_FILE
+    from couchside.core.settings import AppSettings, load_secret, save_secret, save_settings
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    assert TOKEN_FILE == "portal_token" and load_secret(TOKEN_FILE) is None
+    save_secret(TOKEN_FILE, " lookup-token-0123456789abcdefghijklmnop\n")
+    assert load_secret(TOKEN_FILE) == "lookup-token-0123456789abcdefghijklmnop"
+    path = tmp_path / "couchside" / "portal_token"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    save_settings(AppSettings(guest_portal_enabled=True))
+    saved = (tmp_path / "couchside" / "settings.json").read_text()
+    assert "lookup-token" not in saved and not any("token" in k for k in json.loads(saved))

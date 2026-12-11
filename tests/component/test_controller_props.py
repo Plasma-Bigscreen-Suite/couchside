@@ -1974,8 +1974,12 @@ async def test_released_on_quit(hold_ctl):
 # --- the guest Wi-Fi portal check ---------------------------------------------------------------
 def test_guest_portal_check_is_off_by_default(ctl):
     assert not ctl.guestPortalEnabled and ctl._portal_gate is None
-    assert ctl.guestPortalUrl == "http://guest-wifi-portal:8080" and ctl.guestPortalAccess == "standard"
+    assert ctl.guestPortalUrl == "http://guest-wifi-portal:8080" and not ctl.hasGuestPortalToken
     assert ctl.guestPortalTimeout == 3 and ctl.guestTrustedProxies == ""
+    meta = ctl.metaObject()
+    names = {meta.property(i).name() for i in range(meta.propertyCount())} | \
+            {bytes(meta.method(i).name()).decode() for i in range(meta.methodCount())}
+    assert not {"guestPortalAccess", "cycleGuestPortalAccess"} & names     # the level setting is gone
     assert ctl.guestPortalCheckUrl == "http://guest-wifi-portal:8080/auth/lookup"
     # the server the controller makes is told "off"
     server = ctl._make_guest_server()
@@ -1983,10 +1987,11 @@ def test_guest_portal_check_is_off_by_default(ctl):
 
 
 async def test_guest_portal_settings_are_validated_saved_and_used(ctl):
-    from couchside.core.settings import load_settings, save_secret
-    save_secret("portal_token", "lookup-token-0123456789abcdefghijklmnop")
+    from couchside.core.settings import load_settings
     changed = []
     ctl.guestChanged.connect(lambda: changed.append(1))
+    ctl.setGuestPortalToken("lookup-token-0123456789abcdefghijklmnop")
+    assert ctl.hasGuestPortalToken and changed
     ctl.toggleGuestPortal()
     gate = ctl._portal_gate
     assert ctl.guestPortalEnabled and gate is not None and changed
@@ -2026,4 +2031,62 @@ async def test_hand_edited_bad_portal_settings_let_nobody_in(tmp_path, monkeypat
     assert c._portal_gate is not None and c._portal_gate.config is None
     assert (await c._portal_gate.check("10.0.20.5")).verdict is Verdict.UNAVAILABLE
     assert c.guestPortalCheckUrl == ""
+    await c.close()
+
+
+PORTAL_TOKEN = "lookup-token-0123456789abcdefghijklmnop"
+
+
+async def test_the_portal_token_is_saved_privately_and_never_in_settings_or_the_log(ctl, tmp_path, caplog):
+    import json
+    import stat
+
+    from couchside.core.guest_portal import Verdict
+    caplog.set_level("DEBUG")
+    ctl.toggleGuestPortal()                              # on, but no token yet
+    gate = ctl._portal_gate
+    assert gate is not None and gate.config is None     # every check unavailable, nothing asked
+    assert (await gate.check("10.0.20.5")).verdict is Verdict.UNAVAILABLE
+    assert "no portal lookup token" in caplog.text
+    ctl.setGuestPortalToken(f"  {PORTAL_TOKEN}\n")
+    assert ctl.hasGuestPortalToken and ctl._portal_gate.config.token == PORTAL_TOKEN
+    path = tmp_path / "couchside" / "portal_token"
+    assert path.read_text() == PORTAL_TOKEN and stat.S_IMODE(path.stat().st_mode) == 0o600
+    ctl.setGuestPortalToken("")                         # empty keeps the saved one
+    ctl.setGuestPortalToken("   ")
+    assert path.read_text() == PORTAL_TOKEN and ctl._portal_gate.config.token == PORTAL_TOKEN
+    ctl.cycleGuestPortalTimeout()
+    ctl.setGuestPortalUrl("portal.example:8443")
+    settings = (tmp_path / "couchside" / "settings.json").read_text()
+    assert PORTAL_TOKEN not in settings and not any("token" in k for k in json.loads(settings))
+    assert PORTAL_TOKEN not in caplog.text and PORTAL_TOKEN not in repr(ctl._portal_gate)
+    # nothing the QML can read carries it
+    meta = ctl.metaObject()
+    for i in range(meta.propertyCount()):
+        value = ctl.property(meta.property(i).name())
+        assert PORTAL_TOKEN not in str(value), meta.property(i).name()
+    ctl.setGuestPortalToken("second-token-0123456789abcdefghijklm")
+    assert ctl._portal_gate.config.token == "second-token-0123456789abcdefghijklm"
+    await asyncio.sleep(0.01)
+    await ctl.close()
+
+
+def test_the_portal_address_note_shows_the_lookup_path(ctl):
+    ctl.setGuestPortalUrl("https://portal.example")
+    assert ctl.guestPortalCheckUrl == "https://portal.example/auth/lookup"
+
+
+async def test_a_leftover_portal_check_level_in_settings_is_ignored(tmp_path, monkeypatch, qt_app):
+    import json
+
+    from couchside.core.settings import load_settings, save_secret
+    from couchside.ui.controller import AppController
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    (tmp_path / "couchside").mkdir()
+    (tmp_path / "couchside" / "settings.json").write_text(json.dumps(
+        {"guest_portal_enabled": True, "guest_portal_access": "elevated"}))
+    save_secret("portal_token", PORTAL_TOKEN)
+    c = AppController(load_settings())
+    assert c.guestPortalEnabled and c._portal_gate.config is not None
+    assert c._portal_gate.config.url_for("10.0.20.5").endswith("/auth/lookup?ip=10.0.20.5")
     await c.close()

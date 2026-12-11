@@ -1,4 +1,6 @@
-"""App settings (JSON) and the MA token (separate 0600 file)."""
+"""App settings (JSON) and the credentials (each in its own 0600 file: the MA token, the DeepL key,
+the guest Wi-Fi portal's lookup token). Keys in settings.json that are no longer settings (such as
+the removed guest_portal_access) are ignored."""
 
 from __future__ import annotations
 
@@ -33,10 +35,10 @@ class AppSettings:
     guest_public_url: str | None = None
     # the guest page's port on this TV; not 8765, which Bigscreen Bridge uses
     guest_port: int = 8780
-    # Optional check of joining guests against the guest Wi-Fi portal (docs/guest-portal.md)
+    # Optional check of joining guests against the guest Wi-Fi portal (docs/guest-portal.md). Its
+    # lookup token is a secret of its own (load_secret("portal_token")), never kept here.
     guest_portal_enabled: bool = False
     guest_portal_url: str = "http://guest-wifi-portal:8080"
-    guest_portal_access: str = "standard"      # standard | elevated: the portal check to pass
     guest_portal_timeout: int = 3              # seconds, 1..10
     guest_trusted_proxies: str = ""            # reverse proxies whose X-Forwarded-For counts; "" = none
     autostart_requested: bool = False

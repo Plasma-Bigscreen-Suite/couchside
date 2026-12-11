@@ -891,7 +891,7 @@ class AppController(QObject):
                                                        load_secret(guest_portal.TOKEN_FILE))
         except ValueError as e:
             # a hand-edited settings file, or no lookup token saved: nobody joins until it is fixed
-            log.warning("guest portal settings are not valid (%s): every check fails", e)
+            log.warning("guest portal check can't run (%s): every check fails", e)
             return guest_portal.PortalGate(None)
         return guest_portal.PortalGate(config) if config is not None else None
 
@@ -926,16 +926,17 @@ class AppController(QObject):
         self._settings.guest_portal_url = url
         self._portal_changed()
 
-    @Property(str, notify=guestChanged)
-    def guestPortalAccess(self) -> str:
-        return self._settings.guest_portal_access
+    @Property(bool, notify=guestChanged)
+    def hasGuestPortalToken(self) -> bool:
+        return load_secret(guest_portal.TOKEN_FILE) is not None
 
-    @Slot()
-    def cycleGuestPortalAccess(self) -> None:
-        levels = ("standard", "elevated")
-        now = self._settings.guest_portal_access
-        self._settings.guest_portal_access = levels[(levels.index(now) + 1) % len(levels)] \
-            if now in levels else levels[0]
+    @Slot(str)
+    def setGuestPortalToken(self, text: str) -> None:
+        """The portal's lookup token, typed or pasted on the TV: kept in its own 0600 file and
+        only ever sent to the portal address. Empty keeps the saved one."""
+        token = text.strip() if isinstance(text, str) else ""
+        if token:
+            save_secret(guest_portal.TOKEN_FILE, token)
         self._portal_changed()
 
     @Property(int, notify=guestChanged)

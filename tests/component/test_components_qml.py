@@ -897,22 +897,21 @@ def test_a_sheet_closing_after_its_opener_went_away_does_not_lose_focus(h):
 
 
 def test_settings_guest_wifi_check_rows(h):
-    """Off: one row. On: the check to pass, the timeout, the portal address and the trusted
-    proxies, all reachable with the remote."""
+    """Off: one row. On: the timeout, the portal address, the lookup token and the trusted
+    proxies, all reachable with the remote. The check level row is gone."""
     page = h.load("SetupPage")
     open_category(h, page, "Guest mode")
-    extra = ("portalAccessRow", "portalTimeoutRow", "portalUrlField", "proxiesField")
+    extra = ("portalTimeoutRow", "portalUrlField", "portalTokenField", "proxiesField")
     assert not any(h.named(n).isVisible() for n in extra)
+    assert not h.shown("Portal lookup token")
     h.focus(h.with_text("Guest Wi-Fi check", "label"))
     h.ok()
     assert h.calls("toggleGuestPortal") and h.app.property("guestPortalEnabled") is True
     pump(0.05)
     assert all(h.named(n).isVisible() for n in extra)
-    assert h.shown("Guest Wi-Fi portal address — this TV asks "
-                   "http://guest-wifi-portal:8080/auth/verify?required_access=standard")
-    h.focus(h.named("portalAccessRow"))
-    h.ok()
-    assert h.calls("cycleGuestPortalAccess") and h.app.property("guestPortalAccess") == "elevated"
+    assert not [i for i in h.items() if i.objectName() == "portalAccessRow"]
+    assert not h.shown("Portal check to pass") and not h.shown("Elevated") and not h.shown("Standard")
+    assert h.shown("Guest Wi-Fi portal address — this TV asks http://guest-wifi-portal:8080/auth/lookup")
     h.focus(h.named("portalTimeoutRow"))
     h.ok()
     assert h.calls("cycleGuestPortalTimeout")
@@ -920,7 +919,47 @@ def test_settings_guest_wifi_check_rows(h):
     type_into(h, h.named("proxiesField"), "192.0.2.10")
     assert h.calls("setGuestPortalUrl") == [["setGuestPortalUrl", "http://guest-wifi-portal:8080x"]]
     assert h.calls("setGuestTrustedProxies") == [["setGuestTrustedProxies", "192.0.2.10"]]
-    # Down from the check row walks into the new rows (focus never lost)
+    # Down from the check row walks through every row below it, in order (focus never lost)
     h.focus(h.with_text("Guest Wi-Fi check", "label"))
-    h.press(Qt.Key.Key_Down)
-    assert h.view.activeFocusItem().objectName() == "portalAccessRow"
+    order = []
+    for _ in range(4):
+        h.press(Qt.Key.Key_Down)
+        order.append(h.view.activeFocusItem().objectName())
+    assert order == ["portalTimeoutRow", "portalUrlField", "portalTokenField", "proxiesField"]
+    h.press(Qt.Key.Key_Down)                              # the last row: stays put
+    assert h.view.activeFocusItem().objectName() == "proxiesField"
+    for name in reversed(order[:-1]):                     # and Up walks back
+        h.press(Qt.Key.Key_Up)
+        assert h.view.activeFocusItem().objectName() == name
+    h.press(Qt.Key.Key_Up)
+    assert h.view.activeFocusItem().property("label") == "Guest Wi-Fi check"
+
+
+def test_settings_portal_lookup_token_field(h):
+    """Entered like the Music Assistant token: hidden while typed, saved on Enter, never shown
+    again; empty keeps the saved one."""
+    h.set(guestPortalEnabled=True)
+    page = h.load("SetupPage")
+    open_category(h, page, "Guest mode")
+    field = h.named("portalTokenField")
+    assert field.isVisible() and h.shown("Portal lookup token")
+    assert field.property("placeholderText") == "Press OK, then paste or type the token"
+    type_into(h, field, "lookup-token-0123456789", enter=False)
+    [shown] = [i.property("displayText") for i in walk(field) if i.property("displayText") is not None]
+    assert shown and "lookup" not in shown                       # dots while typed, as a password
+    h.press(Qt.Key.Key_Return)
+    assert h.calls("setGuestPortalToken") == [["setGuestPortalToken", "lookup-token-0123456789"]]
+    assert field.property("text") == ""                          # never left on screen
+    assert field.property("placeholderText") == "Saved — leave empty to keep it"
+    assert not field.property("editing")
+    assert not h.shown("lookup-token-0123456789")
+    type_into(h, field, "")                                       # OK then Enter with nothing typed
+    assert h.calls("setGuestPortalToken")[-1] == ["setGuestPortalToken", ""]
+    # Back while typing keeps what was typed, as on the other fields
+    h.focus(field)
+    h.ok()
+    type_text(h, "abc")
+    QMetaObject.invokeMethod(page, "handleBack", Q_RETURN_ARG("QVariant"))     # Back on the remote
+    pump(0.05)
+    assert h.calls("setGuestPortalToken")[-1] == ["setGuestPortalToken", "abc"]
+    assert field.property("text") == ""
