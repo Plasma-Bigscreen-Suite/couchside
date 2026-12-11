@@ -2090,3 +2090,126 @@ async def test_a_leftover_portal_check_level_in_settings_is_ignored(tmp_path, mo
     assert c.guestPortalEnabled and c._portal_gate.config is not None
     assert c._portal_gate.config.url_for("10.0.20.5").endswith("/auth/lookup?ip=10.0.20.5")
     await c.close()
+
+
+# --- auto-play ------------------------------------------------------------------------------------
+FRIDAY_URI = "spotify://playlist/37i9dQZF1DX4dyzvuaRJ0n"
+FRIDAY_ENTRY = {"uri": FRIDAY_URI, "name": "Friday Night", "source": "Spotify"}
+
+
+def autoplay_party(house):
+    """Guest mode on (without its web server), Friday Night listed, the last song playing."""
+    from couchside.core.guests import GuestSession
+    from tests.fake_ma import TV
+    ctl, ma = house.ctl, house.ma
+    ctl._guest_session = GuestSession()
+    ctl._autoplay.add(dict(FRIDAY_ENTRY))
+    q = ma.player_queues.items[TV]
+    q.current_id = q.items[-1].queue_item_id
+    return ctl, ma
+
+
+def queue_event(kind="queue_updated", object_id="tv-sendspin"):
+    return NS(event=NS(value=kind), object_id=object_id, data=None)
+
+
+def added(ma):
+    return [c for c in ma.calls if c[0] == "play_media"]
+
+
+async def test_controller_builds_auto_play_from_settings_and_lends_it_to_admins(house):
+    from couchside.core.settings import load_settings
+    ctl = house.ctl
+    assert ctl._autoplay.playlists == []
+    host = ctl._admin_host()
+    assert host.autoplay() is ctl._autoplay
+    ctl._autoplay.add(dict(FRIDAY_ENTRY))
+    host.save_autoplay()
+    assert load_settings().autoplay_playlists == [FRIDAY_ENTRY]
+    from couchside.ui.controller import AppController
+    again = AppController(load_settings())
+    try:
+        assert again._autoplay.playlists == [FRIDAY_ENTRY]
+    finally:
+        await again.close()
+
+
+async def test_a_queue_event_tops_up_once_even_when_several_arrive_together(house):
+    from tests.conftest import settle
+    ctl, ma = autoplay_party(house)
+    for kind in ("queue_updated", "queue_items_updated", "queue_updated"):
+        ctl._on_event(queue_event(kind))
+    await settle(0.2)
+    assert len(added(ma)) == 1 and ma.titles()[-1] in ("Paper Moons", "Tidal Love")
+    ctl._on_event(queue_event())                   # the added song waits: nothing more
+    await settle(0.1)
+    assert len(added(ma)) == 1
+
+
+async def test_no_top_up_with_guest_mode_off_but_the_list_is_kept(house):
+    from tests.conftest import settle
+    ctl, ma = autoplay_party(house)
+    ctl._guest_session = None
+    ctl._on_event(queue_event())
+    await settle(0.1)
+    assert added(ma) == [] and ctl._autoplay.playlists == [FRIDAY_ENTRY]
+
+
+async def test_no_top_up_while_the_speaker_is_paused(house):
+    from tests.conftest import settle
+    from tests.fake_ma import TV
+    ctl, ma = autoplay_party(house)
+    ma.players.items[TV].playback_state = "paused"
+    ctl._on_event(queue_event())
+    await settle(0.1)
+    assert added(ma) == []
+
+
+async def test_no_top_up_for_another_speakers_queue_or_other_events(house):
+    from tests.conftest import settle
+    from tests.fake_ma import KITCHEN
+    ctl, ma = autoplay_party(house)
+    ctl._on_event(queue_event(object_id=KITCHEN))
+    ctl._on_event(queue_event(kind="player_updated"))
+    await settle(0.1)
+    assert added(ma) == []
+
+
+async def test_no_top_up_with_an_empty_list_or_songs_waiting(house):
+    from tests.conftest import settle
+    from tests.fake_ma import TV
+    ctl, ma = autoplay_party(house)
+    ctl._autoplay.remove(FRIDAY_URI)
+    ctl._on_event(queue_event())
+    await settle(0.1)
+    ctl._autoplay.add(dict(FRIDAY_ENTRY))
+    q = ma.player_queues.items[TV]
+    q.current_id = q.items[0].queue_item_id
+    ctl._on_event(queue_event())
+    await settle(0.1)
+    assert added(ma) == [] and not [c for c in ma.calls if c[0] == "get_playlist_tracks"]
+
+
+async def test_a_failing_top_up_is_logged_never_raised_and_backs_off(house, caplog):
+    from tests.conftest import settle
+    ctl, ma = autoplay_party(house)
+    ma.fail.add("play_media")
+    ctl._on_event(queue_event())
+    await settle(0.1)
+    for _ in range(5):                              # no retry loop: the 60 s back-off holds
+        ctl._on_event(queue_event())
+    await settle(0.1)
+    assert len(added(ma)) == 1 and not ctl._autoplay.ready()
+    assert "auto-play" in caplog.text
+
+
+async def test_an_unexpected_error_in_a_top_up_stays_in_the_log(house, caplog, monkeypatch):
+    from tests.conftest import settle
+    ctl, _ma = autoplay_party(house)
+
+    async def boom(*_a):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(ctl._autoplay, "top_up", boom)
+    ctl._on_event(queue_event())
+    await settle(0.1)
+    assert "boom" in caplog.text and not ctl._topping_up

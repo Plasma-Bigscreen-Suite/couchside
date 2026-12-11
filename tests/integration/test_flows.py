@@ -564,3 +564,64 @@ async def test_a_phone_the_portal_marks_elevated_gets_the_admin_page(house):
             ctl.toggleGuestMode()
         await settle(0.1)
         await portal.stop()
+
+
+# --- auto-play ---------------------------------------------------------------------------------
+async def test_auto_play_keeps_the_party_going_and_guests_still_go_first(party):
+    from tests.fake_ma import SPOTIFY_LINK
+    house, sam, alex, _http, _base = party
+    ctl, ma = house.ctl, house.ma
+    await sam.post("join", name="Sam")
+    await alex.post("join", name="Alex")
+    await until(lambda: ctl.guestCount == 2)
+    ctl.guestAction(next(r["id"] for r in ctl.guestRows if r["name"] == "Sam"), "promote")
+
+    # an admin pastes a link and adds the playlist; it is saved
+    status, body = await sam.post("admin/autoplay/find", query=f" {SPOTIFY_LINK}?si=share ")
+    assert status == 200 and [p["name"] for p in body["playlists"]] == ["Friday Night"]
+    uri = body["playlists"][0]["uri"]
+    assert await sam.post("admin/autoplay", action="add", uri=uri) == (200, {"ok": True})
+    entry = {"uri": uri, "name": "Friday Night", "source": "Spotify"}
+    assert load_settings().autoplay_playlists == [entry]
+    assert (await sam.get("state"))[1]["adminInfo"]["autoplay"] == [entry]
+    assert "adminInfo" not in (await alex.get("state"))[1]
+
+    # songs still waiting: nothing is added
+    ctl.next()
+    await until(lambda: ctl.title == "Glass Harbour")
+    await settle(0.2)
+    assert ma.titles() == ["Neon Tide", "Glass Harbour", "Slow Comet"]
+
+    # the last song plays: one song from the playlist follows it
+    ctl.next()
+    await until(lambda: ctl.title == "Slow Comet")
+    await until(lambda: len(ma.titles()) == 4, what="an auto-play song behind the last one")
+    auto = ma.titles()[-1]
+    assert auto in ("Paper Moons", "Tidal Love")
+    await settle(0.3)
+    assert len(ma.titles()) == 4                                   # exactly one
+
+    # a guest's song goes in ahead of it
+    await alex.get("search", q="neon")
+    assert (await alex.post("add", uri=CATALOGUE[0].uri))[0] == 200
+    assert ma.titles()[2:] == ["Slow Comet", "Neon Tide", auto]
+    await settle(0.2)
+    assert len(ma.titles()) == 5
+
+    # guest mode off: no more top-ups, the list stays
+    ctl.toggleGuestMode()
+    ctl.next()
+    await until(lambda: ctl.title == "Neon Tide")
+    ctl.next()
+    await until(lambda: ctl.title == auto)
+    await settle(0.3)
+    assert len(ma.titles()) == 5
+    assert load_settings().autoplay_playlists == [entry]
+
+    # and after a restart the list is still there
+    from couchside.ui.controller import AppController
+    again = AppController(load_settings())
+    try:
+        assert again._autoplay.playlists == [entry]
+    finally:
+        await again.close()
