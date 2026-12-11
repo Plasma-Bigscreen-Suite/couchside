@@ -632,3 +632,24 @@ async def test_the_server_question_is_answered_with_the_remote(ui):
     stored = json.loads((Path(os.environ["XDG_CONFIG_HOME"]) / "couchside/token_server.json").read_text())
     assert stored["base_url"] == "http://192.0.2.20:8095"
     assert not problems(messages)
+
+
+@pytest.mark.parametrize("key", [Qt.Key.Key_Escape, Qt.Key.Key_Back])
+async def test_shell_on_its_own_goes_back_with_its_shortcut(ui, key):
+    view, _ctl, _messages = ui
+    go(view, "queue")
+    press(view, key)
+    assert screen(view) == "now"
+
+
+async def test_the_app_window_can_switch_shells_back_shortcut_off(ui):
+    """App.qml does: there KDE Bigscreen UI's BackHandler calls goBack, so one press never
+    runs it twice (tests/real_library/back_keys.py checks that path)."""
+    view, _ctl, _messages = ui
+    view.rootObject().setProperty("backShortcut", False)
+    go(view, "queue")
+    press(view, Qt.Key.Key_Escape)
+    press(view, Qt.Key.Key_Back)
+    assert screen(view) == "queue"
+    back(view)                                  # goBack itself is unchanged
+    assert screen(view) == "now"

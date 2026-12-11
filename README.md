@@ -325,6 +325,12 @@ mockup the look follows is in `docs/design/`.
   - `tests/integration/test_app.py`: the `couchside` command itself as a process of its own
     (one instance at a time, a whole run from start to quit); the coverage of such processes
     counts too (`[tool.coverage.run] patch` in `pyproject.toml`).
+  - `tests/real_library/back_keys.py`: Back, Esc and the mouse's Back button through the real
+    window (`App.qml`) and KDE Bigscreen UI's `BackHandler`, and the message `Main.qml` shows when
+    the library is missing or doesn't fit. The PyPI wheel can't load Kirigami or the library (two
+    Qt builds in one process), so this runs inside the built Flatpak
+    (`tests/integration/test_flatpak.py`), or by hand where PySide6 and the library come from the
+    same Qt: `python3 tests/real_library/back_keys.py`.
 - **Lint** (CI's lint job; a pull request can't merge while it fails):
   `.venv/bin/pip install -e '.[lint]'`, then `ruff check src tests flatpak scripts`
   (`--fix` repairs what it can), `python scripts/lint-qml.py` (qmllint on every screen) and
@@ -415,10 +421,15 @@ player selection), `src/couchside/sendspin` (bundled player helpers),
   FFT of 1024 samples 21 times a second takes ~20 µs each. What cost CPU was QML: 60 fps
   animations redrew the whole 4K screen; the pulse is now computed in Python in 0.05 steps
   at most 20 times a second and QML just shows it.
-- **Remote keys.** Kirigami's PageRow binds `StandardKey.Back` (the remote's Back key);
-  with a second shortcut on the same key Qt rotates presses between them, so Couchside
-  disables Kirigami's. A Python application-wide event filter crashed PySide (6.11) on
-  the TV, so that route is not used.
+- **Remote keys.** Back, Esc and the mouse's Back button come from KDE Bigscreen UI's
+  `BackHandler` (`org.kde.bigscreen.ui`, built into the Flatpak from the commit the suite pins),
+  attached to the window in `App.qml`: wherever focus is, it runs `Shell.goBack()` once per
+  press, and a held key acts once. `Shell.qml` keeps its own Back shortcut for when it runs on
+  its own (the tests); `App.qml` turns it off. Kirigami's PageRow binds `StandardKey.Back` (the
+  remote's Back key) too; a shortcut on that key would take it first, so Couchside disables
+  Kirigami's. `Main.qml` uses Qt Quick only: if the window can't be loaded, it says what is
+  missing instead of showing nothing. A Python application-wide event filter crashed PySide
+  (6.11) on the TV, so that route is not used.
 - **Translation APIs.** Google: `translate.googleapis.com/translate_a/single?client=gtx`
   (unofficial). DeepL: `POST /v2/translate` on `api-free.deepl.com` for keys ending in
   `:fx`, `api.deepl.com` otherwise. LibreTranslate: `POST <url>/translate` with a list `q`.

@@ -142,3 +142,30 @@ def test_a_new_release_arrives_as_an_update(published):
     release.check_site(published["url"], published["repo_url"], "0.0.2", attempts=1)
     subprocess.run(["flatpak", "update", "--user", "-y", "--noninteractive", release.APP_ID], check=True)
     assert json.loads(_in_app(BUILD_INFO))["version"] == "0.0.2"
+
+
+LIBRARY = "/app/lib/qml/org/kde/bigscreen/ui"
+LICENCES = f"/app/share/licenses/{release.APP_ID}/bigscreen-ui"
+
+
+def test_kde_bigscreen_ui_is_bundled_with_its_licence(published):
+    out = _in_app("import os, sys; print(open(sys.argv[1] + '/kde-qmlmodule.version').read().strip());"
+                  " print(sorted(os.listdir(sys.argv[1]))); print(sorted(os.listdir(sys.argv[2])))",
+                  LIBRARY, LICENCES)
+    version, files, licences = out.splitlines()
+    assert version == "0.1.0"
+    assert "libbigscreenuiplugin.so" in files and "qmldir" in files
+    assert "LGPL-2.0-or-later.txt" in licences
+
+
+def test_back_goes_through_the_bundled_back_handler(published):
+    """The real window in the installed app, with its runtime's PySide6 and Kirigami and the
+    bundled library: Back, Esc and the mouse's Back button through KDE Bigscreen UI's
+    BackHandler, the message when the library does not fit (tests/real_library/back_keys.py)."""
+    tests = ROOT / "tests"
+    cmd = ["flatpak", "run", "--user", f"--filesystem={tests}:ro", "--env=QT_QPA_PLATFORM=offscreen",
+           "--env=QT_QUICK_BACKEND=software", "--command=python3", release.APP_ID,
+           str(tests / "real_library/back_keys.py")]
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=600, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert " 0 failed" in result.stdout, result.stdout

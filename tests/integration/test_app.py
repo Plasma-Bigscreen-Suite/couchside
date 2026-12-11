@@ -114,3 +114,25 @@ async def test_a_whole_run_starts_the_speaker_and_quits_cleanly(home):
     # no Background portal on this bus: asked once, refused, and not asked again next time
     assert "Background autostart granted: False" in output
     assert json.loads(settings_file.read_text())["autostart_requested"] is True
+
+
+async def test_a_window_that_cannot_load_its_parts_shows_why_and_keeps_the_speaker(home):
+    """The real entry file (Main.qml) under the PyPI wheel, which has neither Kirigami nor KDE
+    Bigscreen UI: the app starts, logs one line saying what is missing and how to repair it,
+    shows the message instead of nothing, and still starts the speaker."""
+    env, _tmp, started = home
+    proc = await asyncio.create_subprocess_exec(sys.executable, "-m", "couchside.ui.app", env=env,
+                                                stdout=asyncio.subprocess.PIPE,
+                                                stderr=asyncio.subprocess.STDOUT)
+    output = ""
+    try:
+        async with asyncio.timeout(60):
+            while "Couchside cannot open its window" not in output or not started.exists():
+                line = await proc.stdout.readline()
+                assert line, output                    # the app ended instead of showing the message
+                output += line.decode(errors="replace")
+    finally:
+        proc.terminate()
+        await proc.wait()
+    assert "flatpak update --user io.github.shreyasajj.Couchside" in output
+    assert started.read_text() == "started\n"
