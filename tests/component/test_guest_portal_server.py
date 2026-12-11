@@ -540,7 +540,9 @@ async def test_names_and_addresses_are_not_logged(env, caplog):
 
 # --- admin from the portal's level ------------------------------------------------------------
 ADMIN_CALLS = (("admin/volume", {"level": 10}), ("admin/shuffle", {"on": True}),
-               ("admin/guest", {"guestId": "x", "action": "reset"}))
+               ("admin/guest", {"guestId": "x", "action": "reset"}),
+               ("admin/autoplay/find", {"query": "mix"}),
+               ("admin/autoplay", {"action": "remove", "uri": "x://playlist/1"}))
 
 
 def later(env):
@@ -705,3 +707,30 @@ async def test_the_tv_hears_of_each_portal_admin_once(env):
     assert env.session.guests[DEV].admin and env.events == ["admin"]
     await join(env, phone=PHONE2, dev=DEV2, name="Eli")
     assert env.events == ["admin", "admin"]
+
+
+async def test_auto_play_follows_the_portals_level(env):
+    env.host.autoplay.add({"uri": "x://playlist/1", "name": "Mix", "source": "x"})
+    env.portal.devices[PHONE] = "elevated"
+    await join(env)
+    assert (await get(env, "state"))[1]["adminInfo"]["autoplay"] == [
+        {"uri": "x://playlist/1", "name": "Mix", "source": "x"}]
+    env.portal.devices[PHONE] = "standard"
+    later(env)
+    status, data = await post(env, "admin/autoplay", action="remove", uri="x://playlist/1")
+    assert status == 403 and "admin" in data["error"]
+    env.portal.devices[PHONE] = "elevated"
+    later(env)
+    assert (await post(env, "admin/autoplay", action="remove", uri="x://playlist/1"))[0] == 200
+    assert env.host.autoplay.playlists == [] and env.host.saves == 1
+
+
+async def test_auto_play_is_refused_when_the_portal_denies_the_phone(env):
+    env.portal.devices[PHONE] = "elevated"
+    await join(env)
+    env.host.autoplay.add({"uri": "x://playlist/1", "name": "Mix", "source": "x"})
+    del env.portal.devices[PHONE]
+    later(env)
+    status, data = await post(env, "admin/autoplay", action="remove", uri="x://playlist/1")
+    assert status == 403 and data["code"] == "portal_denied"
+    assert env.host.autoplay.playlists != [] and env.host.saves == 0

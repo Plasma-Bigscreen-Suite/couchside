@@ -143,6 +143,13 @@ restarts (on your network, not from a private tab either); their songs stay in t
 Behind a reverse proxy every phone shares the proxy's address, so a determined guest can
 rejoin from a new browser there.
 
+**Auto-play playlists.** While guest mode is on, Couchside can keep the music going from
+playlists you choose. When no guest song is waiting after the current one, the TV queues one
+song from those playlists, so guests' songs always play first. Only admins manage the list,
+from the Auto-play section of their phone's Admin panel: paste a playlist link or search by
+name, then tap Add (up to 10 playlists; Remove takes one off). It works with any service you
+have set up in Music Assistant, and only runs while guest mode is on.
+
 The guest page is served by Couchside on port **8780** of this TV (plain HTTP on your
 network); change it in Settings → Guests → **Guest page port** if something else uses it.
 (It used to be 8765, which Bigscreen Bridge now uses.) For HTTPS or access from outside, put a reverse proxy in front of it and set

@@ -124,3 +124,43 @@ def test_portal_name_of(portal_name_of):
     for no_name in ('{"name": null}', "{}", '{"name": ""}', '{"name": "  "}', '{"name": 5}',
                     '{"name": ["Maya"]}', "null", "undefined"):
         assert portal_name_of(no_name) is None, no_name
+
+
+# --- auto-play playlists (admin panel) -------------------------------------------------------------
+def _admin_panel(html):
+    start = html.index('<section id="adminPanel"')
+    return html[start:html.index("</section>", start)]
+
+
+def test_autoplay_section_is_inside_the_admin_panel_between_speakers_and_guests():
+    html = PAGE.read_text()
+    panel = _admin_panel(html)
+    assert 'id="autoplay"' in panel and 'id="autoplay"' not in html.replace(panel, "")
+    assert panel.index('id="speakers"') < panel.index('id="autoplay"') < panel.index('id="guests"')
+    assert "<h2>Auto-play</h2>" in panel
+    assert "When the queue runs out, songs come from:" in panel
+    # the input and the results sit outside the part that refresh rebuilds
+    assert 'id="autoplayQuery"' in panel and 'maxlength="500"' in panel and 'aria-label="' in panel
+    assert 'id="autoplayList"' in panel and 'id="autoplayResults"' in panel
+    assert "info.autoplay" in html
+    assert "No playlists yet — add one and it will play when the queue runs out" in html
+    assert "Nothing found" in html
+
+
+def test_autoplay_never_uses_inner_html_or_inline_handlers():
+    html = PAGE.read_text()
+    assert "innerHTML" not in html
+    assert not re.search(r"\son(click|submit|keydown)=", html)
+
+
+def test_autoplay_calls_both_endpoints_with_the_documented_bodies():
+    html = PAGE.read_text()
+    assert 'call("POST", "admin/autoplay/find", { deviceId, query })' in html
+    assert 'act(btn, "admin/autoplay", { action: "add", uri: p.uri }' in html
+    assert 'act(rm, "admin/autoplay", { action: "remove", uri: p.uri }' in html
+
+
+def test_autoplay_shows_the_count_only_when_it_is_a_number():
+    html = PAGE.read_text()
+    assert 'typeof p.count === "number"' in html
+    assert " songs" in html

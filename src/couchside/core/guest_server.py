@@ -37,7 +37,7 @@ from typing import Any
 
 from aiohttp import WSMsgType, web
 
-from couchside.core import admin_actions, guest_actions
+from couchside.core import admin_actions, autoplay, guest_actions
 from couchside.core.admin_actions import AdminHost
 from couchside.core.guest_portal import DENIED_MESSAGE, UNAVAILABLE_MESSAGE, Answer, PortalGate, Verdict
 from couchside.core.guests import Guest, GuestError, GuestSession, NotAdmin
@@ -152,6 +152,8 @@ class GuestServer:
         r.add_post("/g/{token}/api/admin/volume", self._admin_volume)
         r.add_post("/g/{token}/api/admin/speaker", self._admin_speaker)
         r.add_post("/g/{token}/api/admin/guest", self._admin_guest)
+        r.add_post("/g/{token}/api/admin/autoplay/find", self._admin_autoplay_find)
+        r.add_post("/g/{token}/api/admin/autoplay", self._admin_autoplay)
 
     # --- lifecycle --------------------------------------------------------------------
     async def start(self) -> None:
@@ -459,10 +461,11 @@ class GuestServer:
             raise GuestError("Bad request")
         return v
 
-    async def _admin(self, request: web.Request, action) -> web.Response:
+    async def _admin(self, request: web.Request, action, changes: bool = True) -> web.Response:
         """Admin endpoint: joined guest, admin flag checked here and again in the action. With
         the portal check on, the flag is read after the portal was asked: its level may have
-        just made the guest an admin, or ended that."""
+        just made the guest an admin, or ended that. The answer is what the action returns, or
+        {"ok": true}; `changes`: phones and the TV refresh afterwards."""
         async def act(session):
             data = await self._body(request)
             guest = session.guest(data.get("deviceId"))
@@ -472,10 +475,11 @@ class GuestServer:
             await self._verify(request, session, guest)
             if not guest.admin:
                 raise NotAdmin("Only an admin can do that")
-            await action(session, guest, data)
-            self._on_change()
-            self.notify_changed()
-            return web.json_response({"ok": True})
+            result = await action(session, guest, data)
+            if changes:
+                self._on_change()
+                self.notify_changed()
+            return web.json_response(result if result is not None else {"ok": True})
         return await self._run(request, act)
 
     def _host(self) -> AdminHost:
@@ -526,6 +530,26 @@ class GuestServer:
             async with session.lock:
                 await admin_actions.admin_guest(session, guest, self._text(data, "guestId", 40),
                                                 self._text(data, "action", 20))
+        return await self._admin(request, act)
+
+    async def _admin_autoplay_find(self, request: web.Request) -> web.Response:
+        async def act(session, guest, data):
+            query = self._text(data, "query", autoplay.MAX_QUERY)
+            client, _, _ = self._ctx()
+            try:
+                found = await admin_actions.admin_autoplay_find(client, self._host(), guest, query)
+            except (GuestError, web.HTTPException):
+                raise
+            except Exception as e:
+                log.warning("auto-play lookup failed: %s", e)
+                raise GuestError("Search didn't work — try again") from e
+            return {"playlists": found}
+        return await self._admin(request, act, changes=False)
+
+    async def _admin_autoplay(self, request: web.Request) -> web.Response:
+        async def act(session, guest, data):
+            admin_actions.admin_autoplay_change(self._host(), guest, self._text(data, "action", 20),
+                                                self._text(data, "uri", autoplay.MAX_QUERY))
         return await self._admin(request, act)
 
     async def _ws(self, request: web.Request) -> web.StreamResponse:
