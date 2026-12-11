@@ -24,6 +24,7 @@ from dataclasses import InitVar, dataclass, field
 _DEVICE_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 MAX_NAME = 24
 MAX_GUESTS = 50
+MAX_OFFERED_PLAYLISTS = 50   # auto-play playlists one admin's lookups are remembered for
 CODE_TTL = 600.0   # seconds an admin code stays valid
 CODE_TRIES = 20            # wrong tries (all phones together) before the code is cancelled
 CODE_TRIES_PER_PHONE = 3   # wrong tries one phone gets per code (so one guest can't burn it)
@@ -69,6 +70,8 @@ class Guest:
     public_id: str = field(default_factory=lambda: secrets.token_urlsafe(9))
     # songs this guest's own searches returned: the only URIs they may add
     offered: OrderedDict[str, None] = field(default_factory=OrderedDict)
+    # playlists this admin's own auto-play lookups returned (URI -> entry): the only ones they may add
+    offered_playlists: OrderedDict[str, dict] = field(default_factory=OrderedDict)
 
     def __post_init__(self, admin: bool) -> None:
         if admin:
@@ -80,6 +83,13 @@ class Guest:
             self.offered.move_to_end(uri)
             if len(self.offered) > 500:
                 self.offered.popitem(last=False)
+
+    def offer_playlists(self, entries) -> None:
+        for e in entries:
+            self.offered_playlists[e["uri"]] = {k: e[k] for k in ("uri", "name", "source")}
+            self.offered_playlists.move_to_end(e["uri"])
+            if len(self.offered_playlists) > MAX_OFFERED_PLAYLISTS:
+                self.offered_playlists.popitem(last=False)
 
 
 def _is_admin(guest: Guest) -> bool:
