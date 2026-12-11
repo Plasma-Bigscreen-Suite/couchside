@@ -653,7 +653,7 @@ SETTINGS = {
                      ("Crossfade length", "stepCrossfadeSeconds")],
     "Lyrics": [("Size", "cycleLyricsSize"), ("Language", "cycleLyricsLanguage"),
                ("English underneath", "toggleLyricsTranslate")],
-    "Updates": [("Couchside 1.0.0", "installUpdate")],
+    "Updates": [("Couchside 1.0.0", "forceUpdate")],
 }
 
 
@@ -673,6 +673,29 @@ def test_settings_rows_call_what_they_say(h, category):
         h.focus(h.with_text(label, "label"))
         h.ok()
         assert h.calls(call), (label, call)
+
+
+UPDATE_ROW = [  # state, the controller's text for it, the row's value, what OK calls
+    ("current", "Up to date — OK to check again and install", "Check now", "forceUpdate"),
+    ("available", "Update available — OK to install and restart", "Install", "installUpdate"),
+    ("checking", "Checking…", "", None),
+    ("updating", "Updating… 40%", "", None),
+    ("restarting", "Restarting…", "", None),
+    ("unavailable", "Updates come from the published Couchside repo (this install isn't from it)", "", None),
+]
+
+
+@pytest.mark.parametrize("state,text,value,call", UPDATE_ROW, ids=[r[0] for r in UPDATE_ROW])
+def test_update_row_follows_the_update_state(h, state, text, value, call):
+    h.set(updateState=state, updateText=text)
+    page = h.load("SetupPage")
+    open_category(h, page, "Updates")
+    row = h.with_text("Couchside 1.0.0", "label")
+    assert (row.property("value"), row.property("hint")) == (value, text)
+    h.focus(row)
+    h.ok()
+    made = [c[0] for c in h.calls() if c[0] in ("forceUpdate", "installUpdate")]
+    assert made == ([call] if call else [])
 
 
 @pytest.mark.parametrize("label,prop", [

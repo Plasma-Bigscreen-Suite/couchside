@@ -805,15 +805,36 @@ async def test_sendspin_version_text(ctl, monkeypatch):
 
 
 class FakeUpdater:
-    def __init__(self, ok=True):
+    """Stands in for PortalUpdater (core/flatpak_portal.py).
+
+    `replies` are what the portal's update monitor signals after an Update call, in order and
+    after the call has returned, as PortalUpdater hands them on: a Progress for its Progress
+    signal, a dict for UpdateAvailable. With nothing newer in the repo the portal answers with
+    a single Progress whose status is 1, which PortalUpdater reads as Progress("empty", 0, "")
+    (NOTHING_NEW). No replies at all is a portal that never answers. `fail` makes the Update
+    call itself fail, as an error reply does (PortalUpdater raises RuntimeError)."""
+
+    def __init__(self, ok=True, replies=(), fail=""):
         self.ok, self.spawned, self.updates = ok, [], 0
+        self.replies, self.fail = list(replies), fail
 
     async def start(self, on_available, on_progress):
         self.on_available, self.on_progress = on_available, on_progress
         return self.ok
 
+    def _signal(self, reply):
+        if isinstance(reply, dict):
+            self.on_available(reply)
+        else:
+            self.on_progress(reply)
+
     async def update(self):
         self.updates += 1
+        if self.fail:
+            raise RuntimeError(f"Update: {self.fail}")
+        loop = asyncio.get_running_loop()
+        for reply in self.replies:
+            loop.call_soon(self._signal, reply)
         return True
 
     async def spawn_latest(self, argv, env=None):
@@ -955,6 +976,225 @@ async def test_already_installed_update_restarts_into_it(ctl, monkeypatch):
     up.on_progress(Progress("empty", 0, ""))
     await settle()
     assert restarts == [1]
+
+
+# --- forcing an update from Settings ----------------------------------------------------------
+def _nothing_new():
+    from couchside.core.flatpak_portal import Progress
+    return Progress("empty", 0, "")
+
+
+@pytest.fixture
+def forced(ctl, monkeypatch):
+    """The controller with a feed that says this build is the newest (change `feed["latest"]`)
+    and a Sendspin check that counts its calls; restarts are recorded, not done."""
+    import couchside.ui.controller as c
+    feed = {"latest": "0.7.3", "reads": 0, "sendspin": 0, "restarts": 0}
+    monkeypatch.setattr(c.updates, "build_info", lambda: {"version": "0.7.3", "commit": "", "feed": "https://f/latest.json"})
+
+    async def latest(_http, url):
+        feed["reads"] += 1
+        return feed["latest"]
+    monkeypatch.setattr(c.updates, "latest_app_version", latest)
+
+    async def sendspin():
+        feed["sendspin"] += 1
+    monkeypatch.setattr(ctl, "check_sendspin_version", sendspin)
+
+    async def restart():
+        feed["restarts"] += 1
+    monkeypatch.setattr(ctl, "_restart_into_update", restart)
+    return feed
+
+
+async def test_up_to_date_offers_a_check(ctl):
+    await ctl.start_update_monitor(FakeUpdater())
+    assert ctl.updateState == "current"
+    assert ctl.updateText == "Up to date — OK to check again and install"
+
+
+async def test_forced_check_with_nothing_newer_says_so(ctl, forced):
+    up = FakeUpdater(replies=[_nothing_new()])
+    await ctl.start_update_monitor(up)
+    seen = []
+    ctl.updateChanged.connect(lambda: seen.append(ctl.updateState))
+    ctl.forceUpdate()
+    assert ctl.updateState == "checking" and ctl.updateText == "Checking…"
+    await settle()
+    assert up.updates == 1 and forced["reads"] == 1 and forced["sendspin"] == 1
+    assert ctl.updateState == "current" and ctl.toast == "Couchside is already up to date"
+    assert forced["restarts"] == 0 and seen[0] == "checking"
+
+
+async def test_forced_check_asks_flatpak_even_when_nothing_says_there_is_an_update(ctl, forced):
+    up = FakeUpdater(replies=[])
+    await ctl.start_update_monitor(up)
+    ctl.forceUpdate()
+    await settle()
+    assert up.updates == 1 and ctl.updateState == "checking"
+
+
+async def test_forced_check_says_the_server_is_behind_when_the_feed_is_ahead(ctl, forced):
+    forced["latest"] = "0.7.4"
+    up = FakeUpdater(replies=[_nothing_new()])
+    await ctl.start_update_monitor(up)
+    ctl.forceUpdate()
+    await settle()
+    assert up.updates == 1 and ctl.updateState == "current"
+    assert ctl.toast == "The update isn't on the server yet — try again in a few minutes"
+
+
+async def test_forced_check_installs_and_restarts(ctl, forced):
+    from couchside.core.flatpak_portal import Progress
+    up = FakeUpdater(replies=[Progress("running", 30, "")])
+    await ctl.start_update_monitor(up)
+    ctl.forceUpdate()
+    await settle()
+    assert ctl.updateState == "updating" and ctl.updateText == "Updating… 30%"
+    up.on_progress(Progress("running", 70, ""))
+    assert ctl.updateText == "Updating… 70%"
+    up.on_progress(Progress("done", 100, ""))
+    await settle()
+    assert ctl.updateState == "restarting" and forced["restarts"] == 1
+
+
+async def test_forced_check_restarts_into_a_newer_build_already_installed(ctl, forced):
+    # the monitor's own check reports the build on disk while ours runs, then Update finds
+    # nothing to pull
+    up = FakeUpdater(replies=[{"running-commit": "old", "local-commit": "new", "remote-commit": "new"},
+                              _nothing_new()])
+    await ctl.start_update_monitor(up)
+    ctl.forceUpdate()
+    await settle()
+    assert ctl.updateState == "restarting" and forced["restarts"] == 1
+
+
+async def test_forced_check_that_fails_goes_back_to_up_to_date(ctl, forced):
+    from couchside.core.flatpak_portal import Progress
+    up = FakeUpdater(replies=[Progress("running", 10, ""), Progress("failed", 0, "No space left")])
+    await ctl.start_update_monitor(up)
+    ctl.forceUpdate()
+    await settle()
+    assert ctl.updateState == "current" and ctl.toast == "The update didn't install: No space left"
+    assert forced["restarts"] == 0
+
+
+async def test_forced_check_that_cannot_start_goes_back_to_up_to_date(ctl, forced):
+    up = FakeUpdater(fail="org.freedesktop.DBus.Error.Failed")
+    await ctl.start_update_monitor(up)
+    ctl.forceUpdate()
+    await settle()
+    assert up.updates == 1 and ctl.updateState == "current"
+    assert ctl.toast == "The update didn't start — try again later"
+
+
+async def test_forced_check_that_never_answers_gives_up(ctl, forced, monkeypatch):
+    import couchside.ui.controller as c
+    monkeypatch.setattr(c, "FORCE_CHECK_TIMEOUT", 0.2)
+    up = FakeUpdater(replies=[])
+    await ctl.start_update_monitor(up)
+    ctl.forceUpdate()
+    await asyncio.sleep(0.1)
+    assert ctl.updateState == "checking"
+    await asyncio.sleep(0.3)
+    assert ctl.updateState == "current"
+    assert ctl.toast == "The update check didn't answer — try again later"
+    up.on_progress(_nothing_new())          # a late answer changes nothing
+    await settle()
+    assert ctl.updateState == "current" and ctl.toast == "The update check didn't answer — try again later"
+
+
+async def test_forced_check_given_up_on_while_reading_the_feed_does_not_ask_flatpak(ctl, forced, monkeypatch):
+    import couchside.ui.controller as c
+    monkeypatch.setattr(c, "FORCE_CHECK_TIMEOUT", 0.1)
+
+    async def slow(_http, url):
+        await asyncio.sleep(0.3)
+        return "0.7.3"
+    monkeypatch.setattr(c.updates, "latest_app_version", slow)
+    up = FakeUpdater(replies=[_nothing_new()])
+    await ctl.start_update_monitor(up)
+    ctl.forceUpdate()
+    await asyncio.sleep(0.2)
+    assert ctl.updateState == "current"
+    assert ctl.toast == "The update check didn't answer — try again later"
+    await asyncio.sleep(0.3)                 # the feed answers after the check was given up on
+    assert up.updates == 0
+    assert ctl.updateState == "current" and ctl.toast == "The update check didn't answer — try again later"
+
+
+async def test_forced_check_that_answers_is_not_timed_out(ctl, forced, monkeypatch):
+    import couchside.ui.controller as c
+    from couchside.core.flatpak_portal import Progress
+    monkeypatch.setattr(c, "FORCE_CHECK_TIMEOUT", 0.2)
+    up = FakeUpdater(replies=[Progress("running", 5, "")])
+    await ctl.start_update_monitor(up)
+    ctl.forceUpdate()
+    await asyncio.sleep(0.4)                 # a slow download is still an update
+    assert ctl.updateState == "updating" and ctl.toast == ""
+
+
+async def test_ok_while_checking_or_updating_starts_nothing(ctl, forced):
+    from couchside.core.flatpak_portal import Progress
+    up = FakeUpdater(replies=[])
+    await ctl.start_update_monitor(up)
+    ctl.forceUpdate()
+    ctl.forceUpdate()
+    ctl.installUpdate()
+    await settle()
+    assert up.updates == 1 and ctl.updateState == "checking"
+    up.on_progress(Progress("running", 20, ""))
+    ctl.forceUpdate()
+    ctl.installUpdate()
+    await settle()
+    assert up.updates == 1 and ctl.updateState == "updating"
+    assert forced["reads"] == 1 and forced["sendspin"] == 1
+
+
+async def test_the_monitor_and_the_feed_do_not_interrupt_a_forced_check(ctl, forced):
+    forced["latest"] = "0.7.4"
+    up = FakeUpdater(replies=[])
+    await ctl.start_update_monitor(up)
+    ctl.forceUpdate()
+    await settle()
+    up.on_available({"remote-commit": "new"})
+    await ctl.check_app_version()
+    assert ctl.updateState == "checking"
+
+
+async def test_force_only_when_up_to_date(ctl, forced):
+    up = FakeUpdater(ok=False)
+    await ctl.start_update_monitor(up)
+    ctl.forceUpdate()                       # not from the published repo: nothing to ask
+    await settle()
+    assert up.updates == 0 and ctl.updateState == "unavailable" and "published" in ctl.updateText
+    up = FakeUpdater()
+    await ctl.start_update_monitor(up)
+    up.on_available({"remote-commit": "new"})
+    ctl.forceUpdate()                       # available: OK installs, through installUpdate
+    await settle()
+    assert up.updates == 0 and ctl.updateState == "available"
+    assert ctl.updateText == "Update available — OK to install and restart"
+
+
+async def test_a_forced_check_can_run_again_after_it_ends(ctl, forced):
+    up = FakeUpdater(replies=[_nothing_new()])
+    await ctl.start_update_monitor(up)
+    ctl.forceUpdate()
+    await settle()
+    ctl.forceUpdate()
+    await settle()
+    assert up.updates == 2 and ctl.updateState == "current"
+
+
+async def test_an_ordinary_update_still_goes_back_to_available_on_failure(ctl, forced):
+    from couchside.core.flatpak_portal import Progress
+    up = FakeUpdater(replies=[Progress("failed", 0, "boom")])
+    await ctl.start_update_monitor(up)
+    up.on_available({"remote-commit": "new"})
+    ctl.installUpdate()
+    await settle()
+    assert ctl.updateState == "available" and forced["reads"] == 0 and forced["sendspin"] == 0
 
 
 # --- Phase 8: visualizer and party mode ---------------------------------------------------

@@ -121,7 +121,7 @@ QtObject {
     property bool crossfadeLengthApplies: true
     property string appVersion: "1.0.0"
     property string updateState: "current"
-    property string updateText: "Up to date"
+    property string updateText: "Up to date — OK to check again and install"
     property string problem: ""
     property var problems: []
     property string sendspinLog: "speaker line 1\nspeaker line 2"
@@ -206,6 +206,7 @@ QtObject {
     function loadAudioDevices() { record("loadAudioDevices", arguments) }
     function cycleSendspinDelay() { record("cycleSendspinDelay", arguments) }
     function installUpdate() { record("installUpdate", arguments) }
+    function forceUpdate() { record("forceUpdate", arguments) }
     function restartSpeaker() { record("restartSpeaker", arguments) }
     function loadLogs() { record("loadLogs", arguments) }
     function setVisualizerColours(colours) { record("setVisualizerColours", arguments) }

@@ -717,9 +717,13 @@ FocusScope {
                 Heading { text: "Updates" }
                 SettingRow {
                     label: "Couchside " + app.appVersion
-                    value: app.updateState === "available" ? "Install" : ""
+                    value: app.updateState === "available" ? "Install"
+                         : app.updateState === "current" ? "Check now" : ""
                     hint: app.updateText
-                    onActivated: app.installUpdate()
+                    onActivated: {
+                        if (app.updateState === "available") app.installUpdate()
+                        else if (app.updateState === "current") app.forceUpdate()
+                    }
                 }
                 SettingRow {
                     label: "Sendspin"
