@@ -143,13 +143,13 @@ network); change it in Settings → Guests → **Guest page port** if something 
 
 **Guest Wi-Fi check (optional, off by default).** With Settings → Guest mode → **Guest Wi-Fi
 check** on, a phone may join (and keep adding, skipping and boosting) only while the owner's
-guest Wi-Fi portal lets it in: Couchside asks the portal's `/auth/verify` about the phone's
-address (standard or elevated check). It never grants admin, and only the phone's address is
-sent. The portal must list this TV in its `TRUSTED_PROXIES`; see
-[docs/guest-portal.md](docs/guest-portal.md) for the setup on both sides and what that means.
-If the portal also names the person whose phone it let in (its optional `X-Guest-Name` answer
-header), the guest joins under that name without typing one; otherwise they type a name as
-before. The name is only ever text on the TV and the page, and grants nothing.
+guest Wi-Fi portal lets it in: Couchside asks the portal's `/auth/lookup` about the phone's
+address, with a **Portal lookup token** you save on the TV (only the address and the token are
+sent). The portal must have `GUEST_LOOKUP_TOKENS` and `GUEST_LOOKUP_NETWORKS` (including this TV)
+set; see [docs/guest-portal.md](docs/guest-portal.md) for the setup on both sides and what it
+means. A phone the portal marks elevated is an admin without the code (the host can still revoke
+it on the TV), and the name the portal gives is the name the guest joins under; otherwise they type
+one as before. The name is only ever text on the TV and the page.
 
 The other screens:
 

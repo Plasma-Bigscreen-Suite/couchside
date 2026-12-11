@@ -4,13 +4,15 @@ Couchside can let a phone join the party only when the owner's **guest Wi-Fi por
 phone in. It is optional and **off by default**; with it off, guest mode works exactly as before
 and the portal is never contacted.
 
-With it on, Couchside asks the portal about the joining phone the same way Traefik ForwardAuth
-does: `GET /auth/verify?required_access=standard` (or `elevated`) with the phone's address in
-`X-Forwarded-For`. A `200` lets the phone join; a `403` keeps it out; anything else means
-"Guest verification is unavailable" and the guest can try again. The check is repeated on every
-action that changes something, so a device revoked in the portal stops being able to act within a
-few seconds. If the portal also says whose device it let in (the optional `X-Guest-Name` header,
-see [The guest's name](#the-guests-name)), the guest joins under that name without typing one.
+With it on, Couchside asks the portal's lookup endpoint about the joining phone:
+`GET <portal>/auth/lookup?ip=<the phone's address>` with a token in an `Authorization: Bearer`
+header. The portal answers in JSON: whether the device is allowed, its level (`standard` or
+`elevated`) and, for a device it knows, the owner's name. An allowed phone joins; a refused one is
+kept out; anything else means "Guest verification is unavailable" and the guest can try again. The
+check is repeated on every action that changes something, so a device revoked in the portal stops
+being able to act within a few seconds. A phone the portal marks `elevated` is an admin without
+typing a code (see [Two sources of admin](#two-sources-of-admin)), and the name the portal gives
+is the name the guest joins under (see [The guest's name](#the-guests-name)).
 
 Addresses below are examples (RFC 1918 / RFC 5737): guest VLAN `10.0.20.0/24`, TV `192.168.1.40`,
 reverse proxy `192.0.2.10`.
@@ -19,36 +21,38 @@ reverse proxy `192.0.2.10`.
 
 - [What the portal provides](#what-the-portal-provides)
 - [Settings on the TV](#settings-on-the-tv)
-- [Setup on the portal: TRUSTED_PROXIES](#setup-on-the-portal-trusted_proxies)
+- [Setup on the portal: the lookup token and network](#setup-on-the-portal-the-lookup-token-and-network)
 - [Setup on the TV: which address is the phone's](#setup-on-the-tv-which-address-is-the-phones)
 - [What happens when](#what-happens-when)
 - [Design decisions](#design-decisions)
-- [Access level and guest name](#access-level-and-guest-name)
+- [Two sources of admin](#two-sources-of-admin)
 - [The guest's name](#the-guests-name)
 - [Privacy](#privacy)
 - [Checking it on the real network](#checking-it-on-the-real-network)
 
 ## What the portal provides
 
-From the portal's source (`portal/app/routes/forwardauth.py`, `app/forwardauth.py`,
-`app/security.py`, README "Traefik ForwardAuth: standard and elevated access"):
+`GET /auth/lookup?ip=<address>`, with `Authorization: Bearer <token>`. It is a lookup for one
+address, not a ForwardAuth check: Couchside does **not** call `/auth/verify` at all any more (which
+no longer returns `X-Guest-Access` or `X-Guest-Name`).
 
-- `/auth/verify[?required_access=standard|elevated]`, any method. No parameter means standard;
-  an unknown, repeated or misspelled parameter is `400`.
-- It answers only when the TCP peer is in `TRUSTED_PROXIES` **and** an `X-Forwarded-For` header
-  is present. Otherwise it is `403`.
-- The client is found by walking `X-Forwarded-For` right to left, skipping trusted hops
-  (`resolve_client_ip`). If every hop is a proxy, `403`.
-- Clients **outside** `FORWARD_AUTH_UNTRUSTED_NETWORKS` (the LAN, the internet) pass both checks:
-  `200` with `X-Guest-Access: outside-untrusted-networks`.
-- Inside those networks the device is found by IP → MAC (OPNsense ARP/NDP) and its owner's level is
-  read from the database on every check: `200` with `X-Guest-Access: standard|elevated` when the
-  level satisfies the check, `403` when the device is unknown, revoked, blocked or lacks the level.
-- `503` when the neighbour lookup or the database fails ("access is denied, never assumed").
-- Cookies, the session and every other client header are ignored; `X-Forwarded-Uri` is ignored.
-- Elevated access "is not an admin role anywhere".
-- Today's portal sends no name. The small portal change described in
-  [The guest's name](#the-guests-name) adds the owner's name to the `200` as `X-Guest-Name`.
+- The endpoint is **off** (`404`) unless the portal has both `GUEST_LOOKUP_TOKENS` and
+  `GUEST_LOOKUP_NETWORKS` set.
+- It answers only a caller whose TCP peer address is in `GUEST_LOOKUP_NETWORKS` (forwarding headers
+  are never read) and that sends one of the tokens in `GUEST_LOOKUP_TOKENS`.
+- Answers:
+
+| Answer | Meaning |
+|---|---|
+| `200 {"allowed": true, "access": "standard", "name": "Maya Chen"}` | a known device; `name` is its owner's name or `null` |
+| `200 {"allowed": true, "access": "elevated", "name": "Maya Chen"}` | the same, and the portal marks the device elevated |
+| `200 {"allowed": true, "access": "outside-untrusted-networks", "name": null}` | the phone is outside the portal's guest networks (for example the home LAN); no device was looked up |
+| `200 {"allowed": false}` | an unknown, revoked or blocked device |
+| `400` | bad `ip` |
+| `401` | wrong token |
+| `403` | the TV is not in `GUEST_LOOKUP_NETWORKS` |
+| `404` | the endpoint is off |
+| `503` | the portal could not look the device up |
 
 ## Settings on the TV
 
@@ -58,66 +62,72 @@ Enter or Back keeps it):
 | Setting | Default | Values |
 |---|---|---|
 | **Guest Wi-Fi check** | Off | Off / On |
-| **Portal check to pass** | Standard | Standard / Elevated: which of the portal's two checks a phone must pass |
 | **Portal check timeout** | 3 s | 1, 2, 3, 5, 10 s (any whole number 1–10 is valid in the file) |
 | **Guest Wi-Fi portal address** | `http://guest-wifi-portal:8080` | `http://` or `https://`, host and port only: no path, query, user name or password |
+| **Portal lookup token** | empty | one of the portal's `GUEST_LOOKUP_TOKENS`; it is only sent to the address above |
 | **Trusted reverse proxies** | empty (trust nobody) | addresses or networks, separated by commas or spaces; `0.0.0.0/0` and `::/0` are refused |
 
-The rows below the switch appear once it is on. The note above the address shows the exact URL the
-TV asks. With the defaults these are:
+The rows below the switch appear once it is on. The note above the address shows the base URL the
+TV asks; with the default it is:
 
 ```text
-http://guest-wifi-portal:8080/auth/verify?required_access=standard
-http://guest-wifi-portal:8080/auth/verify?required_access=elevated
+http://guest-wifi-portal:8080/auth/lookup
 ```
 
-Couchside only ever requests that URL: the configured base, the fixed path `/auth/verify` and the
-fixed query. `guest-wifi-portal` is the portal's name on its Docker network; the TV can only use it
-if your DNS resolves it. Otherwise enter the address the TV can reach (for example
-`http://192.168.1.20:8080`, or the portal's HTTPS host name through your proxy).
+Couchside only ever requests that URL: the configured base, the fixed path `/auth/lookup` and the
+phone's address as the one query value. `guest-wifi-portal` is the portal's name on its Docker
+network; the TV can only use it if your DNS resolves it. Otherwise enter the address the TV can
+reach (for example `http://192.168.1.20:8080`, the portal's own address; see the next section for why
+not the reverse proxy).
 
-They are stored in Couchside's `settings.json` as `guest_portal_enabled`, `guest_portal_url`,
-`guest_portal_access`, `guest_portal_timeout` and `guest_trusted_proxies`. A hand-edited value
-that doesn't validate doesn't fall back to "off": every check is then "unavailable", so nobody
-joins until it is fixed.
+**The token field.** The note under it reads "Portal lookup token — one of the portal's
+GUEST_LOOKUP_TOKENS; it is only sent to the address above". Press OK, then paste or type the token;
+it shows dots while you type, and Enter saves it. Once saved the field says "Saved — leave empty to
+keep it" and never shows the token again. The token is stored in its own file, `portal_token`
+(mode 0600), next to `settings.json` (`~/.config/couchside/portal_token`); it is never in
+`settings.json`, never logged and never sent to a phone.
 
-## Setup on the portal: TRUSTED_PROXIES
+The other settings are stored in Couchside's `settings.json` as `guest_portal_enabled`,
+`guest_portal_url`, `guest_portal_timeout` and `guest_trusted_proxies`. The old
+`guest_portal_access` setting (the "Portal check to pass" row) is gone; a leftover key in
+`settings.json` is ignored and disappears on the next save. A hand-edited value that doesn't
+validate doesn't fall back to "off": every check is then "unavailable", so nobody joins until it is
+fixed. The same holds with the check on and **no token saved**: every check is "unavailable" and
+nothing is sent.
 
-The portal only answers callers in its `TRUSTED_PROXIES`. Add **the source address the portal
-sees for Couchside's own request**:
+## Setup on the portal: the lookup token and network
 
-- Usually this is **the television's address on the network path to the portal**: if the TV is
-  `192.168.1.40` on the LAN and reaches the portal directly,
+On the portal, set both:
+
+- `GUEST_LOOKUP_TOKENS`: the token Couchside sends, plain or as `sha256:<hex>` (make that with
+  `python -m app.hashtoken`). Enter the same token on the TV under **Portal lookup token**.
+- `GUEST_LOOKUP_NETWORKS`: must contain **the TV's address as the portal sees it**. The portal uses
+  the TCP peer; forwarding headers are never read. If the TV is `192.168.1.40` on the LAN and
+  reaches the portal directly:
 
   ```ini
-  TRUSTED_PROXIES=192.168.1.20/32,192.168.1.40/32
+  GUEST_LOOKUP_NETWORKS=192.168.1.40/32
   ```
 
-  (the first entry being your existing reverse proxy). Add the TV's IPv6 address too if it reaches
-  the portal over IPv6. Give the TV a fixed address (a DHCP reservation).
-- If Couchside reaches the portal **through** something that changes the source address (a
-  reverse proxy, a NAT, Docker's userland proxy), the portal sees **that** address instead, and that
-  is the one to add (and that hop must pass Couchside's `X-Forwarded-For` through unchanged).
+  Add the TV's IPv6 address too if it reaches the portal over IPv6, and give the TV a fixed address
+  (a DHCP reservation).
 
-If the TV is missing from `TRUSTED_PROXIES`, the portal answers `403` to every check, so every
-guest is refused (it fails closed, not open).
+**Use the portal's direct address, not the reverse proxy.** Through a proxy the portal would see
+the proxy's address (`192.0.2.10`), and listing the proxy in `GUEST_LOOKUP_NETWORKS` would leave
+only the token between any guest and the endpoint.
 
-**What this means.** An address in `TRUSTED_PROXIES` is a party the portal trusts to say who the
-client is. The portal applies `TRUSTED_PROXIES` to every request, not only `/auth/verify`
-(`app/security.py client_ip`). Anything that can send requests from the TV's address (software on
-the TV, or a device that takes over its address) can therefore make the portal believe a request
-comes from any address it names:
+**`TRUSTED_PROXIES` is no longer needed.** An earlier version of this branch had the TV ask
+`/auth/verify`, which meant adding the TV to the portal's `TRUSTED_PROXIES`. That entry is not used
+any more: **remove the TV from `TRUSTED_PROXIES`** (the portal's own proxy entry stays).
 
-- ask `/auth/verify` about any address, learning whether that device is registered and whether its
-  owner is elevated;
-- have the portal's guest pages attribute its requests to another guest device's address (for
-  example to dodge per-address login rate limits);
-- claim an address inside `ADMIN_ALLOWED_NETWORKS` for the portal's network check (the admin login
-  and API tokens still apply).
+If the token is wrong the portal answers `401`; if the TV is missing from `GUEST_LOOKUP_NETWORKS`,
+`403`; if either variable is unset, `404`. Couchside shows each of these as "Guest verification is
+unavailable", never as "denied", so a mistake in the setup locks guests out (it fails closed, not
+open) without looking like a refusal of that guest.
 
-So trust the TV only as much as your reverse proxy: one `/32` (and `/128`), a reserved address, the
-TV on the LAN rather than on the guest VLAN, and keep its software up to date. If that is not
-acceptable, leave the check off.
+**What this means.** The portal's answer now grants admin, and Couchside sends the portal a token.
+Whoever can answer at the configured portal address can therefore make any phone an admin and can
+read the token. Use the portal's direct address, on a network you trust.
 
 ## Setup on the TV: which address is the phone's
 
@@ -138,22 +148,25 @@ all, Couchside asks nobody and the phone gets "Guest verification is unavailable
 **The TV must see the phone's real guest-network address.** If the path from the guest VLAN to the
 TV is masqueraded (NAT), or a reverse proxy is in front and not listed as trusted, every phone seems
 to come from the router or the proxy. That address is outside the guest networks, so the portal says
-`outside-untrusted-networks` and **everyone passes**. Check this (see the list at the end): the
+`outside-untrusted-networks`: everyone joins as a plain guest and nobody becomes an admin through
+the portal. It is still worth checking, because then nobody is refused either. Check this (see the list at the end): the
 portal's README notes inter-VLAN traffic is routed, not NAT'd, by default on OPNsense.
 
 ## What happens when
 
-The answer of the **selected** check only (Couchside never asks both):
+The portal's JSON answer to one lookup:
 
 | Portal answer | On join | On a later action |
 |---|---|---|
-| `200` with `X-Guest-Access` (standard, elevated or outside-untrusted-networks) | joins (under the portal's name if it gives one, see [The guest's name](#the-guests-name)) | allowed; the pass is remembered for 5 s for that address |
-| `403` | "This phone isn't allowed to join: sign in to the guest Wi-Fi first, or ask the host" — no session | the guest leaves the party at once (admin rights too); the phone goes back to the join screen with that message; they can join again once the portal allows it |
-| `400`, `503`, `500` or any other status | "Guest verification is unavailable" with **Try again** — no session | the action is refused with "Guest verification is unavailable"; the guest stays in the party |
+| `allowed: true`, `access: "standard"` | joins as a plain guest, under the portal's name if it gives one (see [The guest's name](#the-guests-name)) | allowed; the pass is remembered for 5 s for that address, with its level |
+| `allowed: true`, `access: "elevated"` | joins and is an admin without a code, under the portal's name | allowed; the guest is an admin |
+| `allowed: true`, `access: "outside-untrusted-networks"` | joins as a plain guest who types a name (any name sent is ignored) | allowed; a portal-given admin ends |
+| `allowed: false` | "This phone isn't allowed to join: sign in to the guest Wi-Fi first, or ask the host" — no session | the guest leaves the party at once (admin rights too); the phone goes back to the join screen with that message; they can join again once the portal allows it |
+| `401`, `403`, `404`, `503`, `400` or any other status | "Guest verification is unavailable" with **Try again** — no session | the action is refused with "Guest verification is unavailable"; the guest stays in the party, admin rights included |
 | a redirect (`3xx`) | as above (redirects are never followed) | as above |
-| `200` without a known `X-Guest-Access` (not the portal answering) | as above | as above |
+| a `200` that is not exactly one of the shapes above (extra keys, wrong types, not JSON, over 4096 bytes) | as above | as above |
 | timeout (the configured seconds, connection included), connection refused, reset, not HTTP | as above | as above |
-| the phone's address can't be told (see above) | as above, no request is made | as above |
+| check on but no token saved; the phone's address can't be told (see above) | as above, no request is made | as above |
 
 Checked actions: joining, asking for the guest's name (`api/name`), search, add, skip, boost,
 entering an admin code and every admin tool.
@@ -163,86 +176,82 @@ name first" from `state` and sees the join screen.
 
 ## Design decisions
 
-- **5 s positive cache (constant).** A pass is remembered for 5 seconds per address, so a guest
-  tapping around costs at most one portal request every 5 s. The portal itself reuses its
-  IP → MAC table for `FORWARD_AUTH_NEIGHBOR_CACHE_SECONDS` (5 s by default), so a revocation
-  already takes up to that long there; Couchside adds at most another 5 s. Joins always ask afresh,
-  and denials and failures are never remembered (a denial also wipes a remembered pass).
+- **5 s positive cache (constant).** A pass is remembered for 5 seconds per address, with the level
+  it was given with, so a guest tapping around costs at most one portal request every 5 s. The
+  portal itself reuses its IP → MAC table for `FORWARD_AUTH_NEIGHBOR_CACHE_SECONDS` (5 s by
+  default), so a revocation already takes up to that long there; Couchside adds at most another 5 s.
+  Joins always ask afresh, and denials and failures are never remembered (a denial also wipes a
+  remembered pass).
 - **Outage on a later action refuses the action but keeps the guest.** A portal restart or a blip
   shouldn't sign the whole party out and make everyone type their name again. It can't be used to
-  keep acting during an outage: every action is refused while the portal can't answer; the only
-  window is the 5 s pass remembered from the last real `200` for that address.
+  keep acting during an outage: every action is refused while the portal can't answer, admin
+  actions included; the only window is the 5 s pass remembered from the last real answer for that
+  address. A wrong token or a TV missing from `GUEST_LOOKUP_NETWORKS` behaves the same way.
 - **Bound to the verified address.** Each guest remembers the address the portal last let in. A
   request with that guest's device id from a different address is checked afresh for the new
-  address (the remembered pass isn't used) before it is honoured; a `403` there ends the guest's
+  address (the remembered pass isn't used) before it is honoured; a refusal there ends the guest's
   place in the party.
 - **Bounded waiting.** Each check has one deadline (the timeout) covering connection and answer;
   concurrent checks of the same address share one request; at most 16 different addresses are
-  checked at once, and a 17th is "unavailable" at once instead of queueing. Checks run on the app's
-  event loop (asyncio, like the rest of the guest server) and never block the TV's UI.
-- **Fail closed.** Only a `200` from the portal lets anyone in. Bad hand-edited settings make every
-  check unavailable.
-- **Elevated is not admin.** Admin rights still come only from the host's admin code or from
-  promotion on the TV. A portal answer never grants admin; a portal denial removes the guest
-  (and so their admin rights) like any other guest.
+  checked at once, and a 17th is "unavailable" at once instead of queueing. At most 4096 bytes of
+  the answer are read. Checks run on the app's event loop (asyncio, like the rest of the guest
+  server) and never block the TV's UI.
+- **Fail closed.** Only a `200` with exactly the documented JSON lets anyone in. Bad hand-edited
+  settings and a missing token make every check unavailable.
+- **One narrow request.** `GET` of the fixed URL with the token and `User-Agent: Couchside`: no
+  `X-Forwarded-For`, no cookies, no redirects, and proxy settings from the environment are ignored.
 
-## Access level and guest name
+## Two sources of admin
 
-Couchside doesn't show or store a level. A `200` only says that the selected check passed, and a
-phone on the home LAN passes **both** checks (`outside-untrusted-networks`), so two `200`s don't
-make anyone an "elevated guest" and Couchside never calls both endpoints. The portal's
-`X-Guest-Access` value is only required to be one of the documented three (a sign that the portal
-answered) and goes to the debug log; it is not shown anywhere.
+A guest is an admin when **either** of two things says so, and Couchside keeps them apart:
 
-**Guest name:** separate from access. A name comes only with a pass, from the same answer
-(see the next section); it never lets anyone in, never changes what a guest may do, and never
-makes anyone an admin. Couchside doesn't call anyone an "elevated guest".
+- **Host-granted:** the 6-digit admin code, or **Promote** on the TV, as before. It lasts until the
+  host revokes it or guest mode ends.
+- **Portal-granted:** the portal's last fresh answer for the phone said `elevated`. Couchside
+  doesn't store a level for later; it applies the portal's level on every fresh answer.
+
+How they interact:
+
+- **Demoted in the portal:** the admin page goes away on the guest's next checked action (within
+  about 10 s with the pass cache). Host-granted admin stays.
+- **Promoted in the portal:** the guest becomes an admin on their next checked action or when the
+  page is reloaded.
+- **The remembered 5 s pass** keeps the level it was given with (and still carries no name).
+- **Revoke on the TV wins.** A revoked guest stays a plain guest for the rest of the guest-mode
+  session whatever the portal says, even after leaving and rejoining, until the host uses Promote
+  or the guest redeems a code.
+- **Admin endpoints ask the portal first** and then check the admin flag, so a change in the portal
+  counts on the very next request. A refusal (`allowed: false`) removes the guest and so their
+  admin rights; an outage keeps them but refuses the action.
+- Admins still cannot act on other admins.
+- The TV shows the existing "<name> is now an admin" toast once per guest per session for a portal
+  admin.
+- A phone on the home LAN (`outside-untrusted-networks`) is a plain guest and uses the admin code.
 
 ## The guest's name
 
 The owner asked that a phone the portal approves gets its name automatically. Couchside reads it
-from the same `/auth/verify` answer that lets the phone in; nothing else is asked and no
-credential is needed.
+from the same `/auth/lookup` answer that lets the phone in; nothing else is asked.
 
-### What the portal sends (the header contract)
+### What the portal sends
 
-On a `200` for a device it **identified** (`X-Guest-Access: standard` or `elevated`) whose
-owner has a name, the portal adds:
-
-```text
-X-Guest-Name: Maya%20Chen
-```
-
-- the owner's (person's) display name, whitespace collapsed, at most 100 characters,
-  **percent-encoded UTF-8**: only ASCII letters, digits, `-._~` and `%XX` (Python's
-  `urllib.parse.quote(name, safe="")`), so non-ASCII names survive HTTP headers;
-- exactly once; never on a `403`, `400` or `503`, never with
-  `X-Guest-Access: outside-untrusted-networks` (no device was looked up there), never for a device
-  without an owner;
-- read from the database on every check, like the level: a renamed person gets the new name on
-  the next check, a revoked or blocked device gets a `403` and no name.
-
-The portal change is small: `decide()` in `app/forwardauth.py` already loads the device's owner; it
-returns their `display_name` with an allowed decision, and `app/routes/forwardauth.py` adds the
-header. It is kept as a ready-to-apply patch with tests next to the portal (not in this repository).
-Traefik passes the header on to a protected site only if it is listed in the middleware's
-`authResponseHeaders`; it is never shown to the visitor.
+In the `name` field of a `200 {"allowed": true, ...}` for a device it **identified** (`access` is
+`standard` or `elevated`) whose owner has a name: the owner's display name as plain JSON text.
+`null` when there is none, and always `null` for `outside-untrusted-networks` (no device was looked
+up there). A revoked or blocked device gets `{"allowed": false}` and no name.
 
 **Why the person's name, not the device's.** The person's `display_name` comes from the owner's
 address book (CardDAV) and the guest proved who they are to sign in (phone number and birthday, or
 the owner's approval). The device's name is `nickname or hostname`: the nickname is typed by the
 guest when they register the device, the host name is whatever the phone announces over DHCP, so
 either could say anything ("Maya's iPhone" on Sam's phone). "Maya's Phone" would add nothing true
-to the person's name and doesn't fit the 24 characters a guest name has on the TV. So no
-`X-Guest-Device` header is defined: Couchside wouldn't use it.
+to the person's name and doesn't fit the 24 characters a guest name has on the TV.
 
 ### What Couchside does with it
 
-- It reads `X-Guest-Name` only on a `200` with `X-Guest-Access: standard` or `elevated` and ignores
-  it on every other answer.
-- It decodes strictly: one header, only unreserved characters and `%XX`, valid UTF-8, at most 1024
-  characters. Anything else (two headers, `+`, a stray `%`, raw non-ASCII, bytes that aren't UTF-8)
-  means **no name**, never a guess, and the pass still counts: a name never decides access.
+- It reads `name` only beside `access` `standard` or `elevated` and ignores it otherwise.
+- A name over 1024 characters, or one that isn't text, is treated as no name; the guest still joins:
+  a name never decides access.
 - It cleans the name for display: Unicode NFC; line breaks, tabs and other spaces become one space;
   control characters, bidi overrides and isolates, zero-width and other invisible format
   characters are dropped; at most 24 characters (the limit for a typed name), cut at a word where it
@@ -260,7 +269,7 @@ Which name this phone would join under without typing one:
 | Situation | Answer |
 |---|---|
 | check on, portal lets the phone in and names it | `200 {"name": "Maya Chen"}` |
-| check on, portal lets it in without a usable name (today's portal, a device without an owner, a phone outside the guest networks, a malformed header) | `200 {"name": null}` |
+| check on, portal lets it in without a usable name (a device without an owner, a phone outside the guest networks, a name over 1024 characters) | `200 {"name": null}` |
 | check on, portal says no | `403 {"error": …, "code": "portal_denied"}` |
 | check on, portal can't answer, or the phone's address can't be told | `503 {"error": …, "code": "verification_unavailable"}` |
 | check off | `200 {"name": null}`, nobody is asked |
@@ -298,10 +307,13 @@ exactly as before.
 
 ## Privacy
 
-The only data Couchside sends to the portal is the phone's IP address, as the single value of
-`X-Forwarded-For`, in a `GET` to the fixed URL. It doesn't send the guest's name, device id, cookies,
-headers, query or body; it keeps no cookies from the portal and ignores proxy settings from the
-environment. It reads only the status code and the `X-Guest-Access` and `X-Guest-Name` headers.
+The only data Couchside sends to the portal is the phone's IP address, in the `ip` query value of a
+`GET` to the fixed URL, and the lookup token. It doesn't send the guest's name, device id, cookies,
+other headers, or a body; it keeps no cookies from the portal and ignores proxy settings from the
+environment. It reads only the status code and at most 4096 bytes of the JSON answer.
+
+The token is stored in its own `0600` file, is only sent to the configured portal address, and is
+never logged or sent to a phone.
 
 The name goes only to the phone it belongs to (`api/name`, the join answer) and, like every guest
 name, to the TV and to the other guests' pages as "Added by" and in the admins' guest list.
@@ -309,33 +321,35 @@ name, to the TV and to the other guests' pages as "Added by" and in the admins' 
 ## Checking it on the real network
 
 Automated tests use a stand-in portal on `127.0.0.1` that answers as the real one does. On the real
-network, with **Guest Wi-Fi check** on and the TV in the portal's `TRUSTED_PROXIES`:
+network, with **Guest Wi-Fi check** on, the token saved on the TV and the TV's address in the
+portal's `GUEST_LOOKUP_NETWORKS`:
 
-1. From the TV, `curl -i -H 'X-Forwarded-For: 192.0.2.1' '<portal>/auth/verify?required_access=standard'`
-   answers `200` with `X-Guest-Access: outside-untrusted-networks` (192.0.2.1 is outside the guest
-   networks). A `403` means the portal doesn't see the TV's address as trusted.
-2. **Registered standard device** on the guest Wi-Fi: joins with Standard; is refused with
-   Elevated.
-3. **Elevated device** on the guest Wi-Fi: joins with both; has no admin panel until given the
-   admin code.
+1. From the TV, `curl -i -H "Authorization: Bearer $(cat ~/.config/couchside/portal_token)" '<portal>/auth/lookup?ip=192.0.2.1'`
+   answers `200 {"allowed": true, "access": "outside-untrusted-networks", "name": null}` (192.0.2.1
+   is outside the guest networks). A `401` means the token is wrong, a `403` that the portal doesn't
+   see the TV's address in `GUEST_LOOKUP_NETWORKS`, a `404` that the endpoint is off.
+2. **Registered device** on the guest Wi-Fi: joins as a plain guest (`standard`), under its owner's
+   name.
+3. **Elevated device** on the guest Wi-Fi: joins and gets the admin panel without a code. Demote it
+   in the portal: within about 10 s the panel goes away on its next action.
 4. **Unregistered device** on the guest Wi-Fi: refused with the sign-in message.
 5. **Portal stopped**: joining shows "Guest verification is unavailable" with Try again; a guest
    already in can't add or skip until it is back (a few seconds after the last pass), but stays in
    the party; starting the portal and Try again works.
-6. **Device on the home LAN** (outside the guest networks): passes both checks (by the portal's
-   design) and joins as a plain guest.
+6. **Device on the home LAN** (outside the guest networks): joins as a plain guest, types a name,
+   and needs the admin code.
 7. **Revoke** a joined guest's device in the portal: within about 10 s their next add or skip
    sends them back to the join screen.
-8. **Automatic name** (portal with the `X-Guest-Name` change): from the TV,
-   `curl -si -H 'X-Forwarded-For: <a registered guest phone's address>' '<portal>/auth/verify?required_access=standard' | grep -i x-guest`
-   shows `X-Guest-Access` and `X-Guest-Name` with the owner's name encoded. That phone, opening
-   the QR link, joins as "Hi <name>" without a name field, and the TV's queue says "Added by <name>".
-9. **Name of someone with an accent or emoji** in the address book (for example "Zoë"): shows
-   correctly on the phone and on the TV.
-10. **Portal without the change** (or a phone on the home LAN, or a device without an owner): the
-    name field appears as before.
-11. **Revoke** a named guest's device: reloading their page shows the sign-in message, not their name.
-12. Confirm the TV sees phones' real guest addresses: with a guest phone's page open, `ss -tn
+8. **Wrong token** (change it on the TV): joining shows "Guest verification is unavailable", not the
+   sign-in message.
+9. **Automatic name**: from the TV, `curl -s -H "Authorization: Bearer …" '<portal>/auth/lookup?ip=<a registered guest phone's address>'`
+   shows the owner's `name`. That phone, opening the QR link, joins as "Hi <name>" without a name
+   field, and the TV's queue says "Added by <name>".
+10. **Name of someone with an accent or emoji** in the address book (for example "Zoë"): shows
+    correctly on the phone and on the TV.
+11. **A device without an owner** (or a phone on the home LAN): the name field appears as before.
+12. **Revoke** a named guest's device: reloading their page shows the sign-in message, not their name.
+13. Confirm the TV sees phones' real guest addresses: with a guest phone's page open, `ss -tn
    'sport = :8780'` on the TV must list the phone's guest-network address (`10.0.20.x`), not the
    router's or a proxy's (see "The TV must see the phone's real guest-network address"). Behind a
    reverse proxy, list the proxy under **Trusted reverse proxies** instead.
