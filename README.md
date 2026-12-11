@@ -249,7 +249,9 @@ Shortcuts to let Couchside handle them.
 
 Settings → **Updates** shows this build's version and whether a newer one is published
 (Flatpak checks in the background). OK on **Update available** installs it, then
-restarts Sendspin and the app. The **Sendspin** row shows the bundled Sendspin version
+restarts Sendspin and the app. When the row says "Up to date", OK (**Check now**) asks
+Flatpak to look again and installs a newer build straight away, without waiting for the
+next background check. The **Sendspin** row shows the bundled Sendspin version
 and the newest on PyPI (checked at launch and daily); new Sendspin versions arrive as
 Couchside updates. Settings, the token and Sendspin's identity are kept.
 
