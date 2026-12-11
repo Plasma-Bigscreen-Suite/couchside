@@ -1,13 +1,15 @@
 """The real guest server checking guests with a guest Wi-Fi portal over HTTP (tests/fake_portal.py,
-which answers as the real portal's /auth/verify does), both on 127.0.0.1.
+which answers as the real portal's /auth/lookup does), both on 127.0.0.1.
 
 The test client plays the phone. To give phones guest-network addresses (10.0.20.x), most tests
 tell Couchside to trust 127.0.0.1 as its reverse proxy and send X-Forwarded-For as that proxy
-would; the fake portal trusts 127.0.0.1 too (Couchside's own address when it asks)."""
+would; the fake portal has 127.0.0.1 in its lookup networks (Couchside's own address when it
+asks), and Couchside holds the fake portal's lookup token."""
 
 import asyncio
 import time
 from types import SimpleNamespace as NS
+from urllib.parse import parse_qsl
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
@@ -17,7 +19,7 @@ from couchside.core.guest_portal import PortalGate
 from couchside.core.guest_server import GuestServer
 from couchside.core.guests import GuestRules, GuestSession
 from tests.conftest import free_port
-from tests.fake_portal import FakePortal
+from tests.fake_portal import TOKEN, FakePortal
 from tests.unit.test_admin_actions import Host
 from tests.unit.test_guest_actions import FakeMusic, FakePlayers, FakeQueues, item
 
@@ -53,10 +55,10 @@ async def env(tmp_path, portal):
     state = NS(gate=None, closing=set())
     host = Host()
 
-    def use(access="standard", timeout=2.0, proxies="127.0.0.1", url=None):
+    def use(token=TOKEN, timeout=2.0, proxies="127.0.0.1", url=None):
         if state.gate is not None:
             state.closing.add(asyncio.ensure_future(state.gate.close()))
-        cfg = gp.PortalConfig(url or portal.url, access, timeout, gp.parse_networks(proxies))
+        cfg = gp.PortalConfig(url or portal.url, token, timeout, gp.parse_networks(proxies))
         state.gate = PortalGate(cfg, clock=clock)
         return state.gate
 
@@ -69,7 +71,7 @@ async def env(tmp_path, portal):
     tc = TestClient(TestServer(server.app))
     await tc.start_server()
     yield NS(tc=tc, session=session, portal=portal, clock=clock, use=use, state=state, host=host,
-             base=f"/g/{session.token}/", client=client)
+             base=f"/g/{session.token}/", client=client, events=events)
     await tc.close()
     await server.stop()
     if state.gate is not None:
@@ -93,16 +95,20 @@ async def join(env, phone=PHONE, dev=DEV, name="Sam", headers=None):
     return await post(env, "join", phone=phone, dev=dev, headers=headers, name=name)
 
 
-def sent_xff(req):
-    return {k.lower(): v for k, v in req["headers"].items()}["x-forwarded-for"]
+def sent_ip(req):
+    """The address Couchside asked about (the one `ip` parameter)."""
+    [(key, value)] = parse_qsl(req["query"], strict_parsing=True)
+    assert key == "ip"
+    return value
 
 
-def verifies(env):
-    return [r for r in env.portal.requests if r.get("path") == "/auth/verify"]
+def lookups(env):
+    assert all(r.get("path") != "/auth/verify" for r in env.portal.requests)   # never ForwardAuth's
+    return [r for r in env.portal.requests if r.get("path") == "/auth/lookup"]
 
 
 # --- joining ---------------------------------------------------------------------------------
-async def test_registered_standard_phone_joins_and_only_its_address_goes_to_the_portal(env):
+async def test_registered_standard_phone_joins_and_only_its_address_and_the_token_go_to_the_portal(env):
     env.portal.devices[PHONE] = "standard"
     status, body = await join(env, headers={
         "Cookie": "session=secret", "Authorization": "Bearer guest", "X-Real-IP": "10.0.20.99",
@@ -110,14 +116,29 @@ async def test_registered_standard_phone_joins_and_only_its_address_goes_to_the_
         "X-Custom": "1"})
     assert status == 200 and body == {"name": "Sam"}
     assert env.session.guests[DEV].verified_ip == PHONE and not env.session.guests[DEV].admin
-    [req] = verifies(env)
-    assert (req["method"], req["path"], req["query"]) == ("GET", "/auth/verify", "required_access=standard")
+    [req] = lookups(env)
+    assert (req["method"], req["path"], req["query"]) == ("GET", "/auth/lookup", f"ip={PHONE}")
     sent = {k.lower(): v for k, v in req["headers"].items()}
-    assert sent["x-forwarded-for"] == PHONE and sent["user-agent"] == "Couchside"
-    assert not {"cookie", "authorization", "x-real-ip", "forwarded", "x-forwarded-host", "referer",
+    assert sent["authorization"] == f"Bearer {TOKEN}" and sent["user-agent"] == "Couchside"
+    assert not {"cookie", "x-forwarded-for", "x-real-ip", "forwarded", "x-forwarded-host", "referer",
                 "x-custom"} & set(sent)
     # nothing of the guest's body or query either
     assert "Sam" not in str(req) and DEV not in str(req)
+
+
+async def test_the_token_never_reaches_a_phone_or_the_log(env, caplog):
+    caplog.set_level("DEBUG")
+    env.portal.devices[PHONE] = "elevated"
+    env.portal.names[PHONE] = "Maya Chen"
+    answers = [await name_of(env), await join(env, name=""), await get(env, "state")]
+    env.portal.mode = "down"
+    env.clock.now += gp.CACHE_SECONDS + 0.1
+    answers.append(await post(env, "add", uri="x://t/1"))
+    env.use(token="wrong-token-0123456789abcdefghijklmn")
+    answers.append(await join(env, phone=PHONE2, dev=DEV2, name="Eli"))
+    page = await env.tc.get(env.base)
+    assert TOKEN not in str(answers) and TOKEN not in await page.text()
+    assert TOKEN not in caplog.text
 
 
 async def test_unregistered_phone_is_denied_and_does_not_join(env):
@@ -126,43 +147,21 @@ async def test_unregistered_phone_is_denied_and_does_not_join(env):
     assert env.session.guests == {}
 
 
-async def test_elevated_check_needs_an_elevated_device(env):
-    env.use(access="elevated")
-    env.portal.devices.update({PHONE: "standard", PHONE2: "elevated"})
-    status, body = await join(env)
-    assert status == 403 and body["code"] == "portal_denied"
-    status, _ = await join(env, phone=PHONE2, dev=DEV2, name="Eli")
+async def test_an_ipv6_phone_is_asked_about_by_its_address(env):
+    phone6 = "2001:db8:20::5"
+    env.portal.devices[phone6] = "standard"
+    assert (await join(env, phone="2001:DB8:20:0::5"))[0] == 200
+    [req] = lookups(env)
+    assert req["query"] == "ip=2001%3Adb8%3A20%3A%3A5" and sent_ip(req) == phone6
+    assert env.session.guests[DEV].verified_ip == phone6
+
+
+async def test_phones_outside_the_guest_networks_join_as_plain_guests(env):
+    status, _ = await join(env, phone=LAN_PHONE)
     assert status == 200
-    assert {r["query"] for r in verifies(env)} == {"required_access=elevated"}   # only the chosen check
-
-
-async def test_elevated_pass_never_makes_an_admin(env):
-    env.use(access="elevated")
-    env.portal.devices[PHONE] = "elevated"
-    assert (await join(env))[0] == 200
-    status, st = await get(env, "state")
-    assert status == 200 and st["admin"] is False and "adminInfo" not in st
-    # nothing about the portal's level is shown to the phone
-    assert "elevated" not in str(st) and "level" not in str(st).lower()
-    for route, body in (("admin/volume", {"level": 10}), ("admin/shuffle", {"on": True}),
-                        ("admin/guest", {"guestId": "x", "action": "reset"})):
-        status, data = await post(env, route, **body)
-        assert status == 403 and "admin" in data["error"], route
-    assert env.host.calls == []
-    # admin still comes only from the host's code
-    code = env.session.new_admin_code(now=1000.0)
-    assert (await post(env, "code", code=code))[0] == 200
-    assert env.session.guests[DEV].admin is True
-
-
-async def test_phones_outside_the_guest_networks_pass_both_checks_without_a_level(env):
-    for access in ("standard", "elevated"):
-        env.use(access=access)
-        status, _ = await join(env, phone=LAN_PHONE)
-        assert status == 200
-        _, st = await get(env, "state", phone=LAN_PHONE)
-        assert "outside" not in str(st) and "elevated" not in str(st) and st["admin"] is False
-    assert len(verifies(env)) == 2
+    _, st = await get(env, "state", phone=LAN_PHONE)
+    assert "outside" not in str(st) and st["admin"] is False
+    assert [sent_ip(r) for r in lookups(env)] == [LAN_PHONE]
 
 
 async def test_unavailable_then_retry(env):
@@ -175,14 +174,45 @@ async def test_unavailable_then_retry(env):
     assert (await join(env))[0] == 200            # Try again
 
 
-@pytest.mark.parametrize("mode", ["down", "error", "bad-request", "redirect", "no-header"])
+@pytest.mark.parametrize("mode", ["down", "error", "redirect"])
 async def test_every_other_answer_is_unavailable(env, mode):
     env.portal.devices[PHONE] = "standard"
     env.portal.mode = mode
     status, body = await join(env)
     assert (status, body["code"], body["error"]) == (503, "verification_unavailable", UNAVAILABLE)
     assert env.session.guests == {}
-    assert [r["path"] for r in env.portal.requests] == ["/auth/verify"]     # a redirect isn't followed
+    assert [r["path"] for r in env.portal.requests] == ["/auth/lookup"]     # a redirect isn't followed
+
+
+@pytest.mark.parametrize("answer", [
+    (200, b"ok"), (200, b"[]"), (200, b'"ok"'),
+    (200, b'{"allowed": "true", "access": "standard", "name": null}'),
+    (200, b'{"allowed": true}'), (200, b'{"allowed": true, "access": "admin", "name": null}'),
+    (200, b'{"allowed": true, "access": "standard", "name": 5}'),
+    (200, b'{"allowed": true, "access": "elevated", "name": "' + b"x" * 2_000_000 + b'"}'),
+    (401, b""), (403, b"Forbidden"), (404, b""), (400, b""), (503, b'{"allowed": true}'),
+    (201, b'{"allowed": true, "access": "standard", "name": null}'),
+])
+async def test_an_answer_of_any_other_shape_is_unavailable(env, answer):
+    env.portal.answer = answer
+    status, body = await join(env)
+    assert (status, body["code"]) == (503, "verification_unavailable")
+    assert env.session.guests == {}
+
+
+async def test_a_wrong_or_missing_token_or_a_portal_without_the_endpoint_is_unavailable(env, portal):
+    portal.devices[PHONE] = "elevated"
+    for token in ("wrong-token-0123456789abcdefghijklmn", " "):
+        env.use(token=token)
+        assert (await join(env))[1]["code"] == "verification_unavailable"
+    env.use()
+    portal.networks = []                  # the TV is missing from GUEST_LOOKUP_NETWORKS ...
+    assert (await join(env))[1]["code"] == "verification_unavailable"
+    portal.networks, portal.token = [__import__("ipaddress").ip_network("127.0.0.1/32")], ""
+    assert (await join(env))[1]["code"] == "verification_unavailable"     # ... or the endpoint is off
+    assert env.session.guests == {}
+    portal.token = TOKEN
+    assert (await join(env))[0] == 200
 
 
 async def test_a_slow_portal_times_out_and_other_phones_do_not_wait_in_line(env):
@@ -203,10 +233,12 @@ async def test_a_portal_that_is_not_there_or_not_http(env):
     assert env.session.guests == {}
 
 
-async def test_portal_that_does_not_trust_this_tv_denies_everyone(env, portal):
-    portal.trusted = []        # the TV's address is missing from TRUSTED_PROXIES
-    portal.devices[PHONE] = "elevated"
-    assert (await join(env))[0] == 403
+async def test_check_on_without_a_token_lets_nobody_in_and_asks_nobody(env):
+    env.state.gate = PortalGate(None)      # what the TV builds when no token is saved
+    env.portal.devices[PHONE] = "elevated"
+    assert (await join(env))[1]["code"] == "verification_unavailable"
+    assert (await name_of(env))[1]["code"] == "verification_unavailable"
+    assert env.portal.requests == [] and env.session.guests == {}
 
 
 # --- whose address ---------------------------------------------------------------------------
@@ -216,23 +248,22 @@ async def test_forged_forwarding_headers_from_a_phone_are_dropped(env, portal):
     portal.devices[PHONE] = "elevated"      # the address the phone pretends to have
     status, body = await join(env, headers={"X-Real-IP": PHONE, "Forwarded": f"for={PHONE}"})
     assert status == 403 and body["code"] == "portal_denied"
-    [req] = verifies(env)
-    assert {k.lower(): v for k, v in req["headers"].items()}["x-forwarded-for"] == "127.0.0.1"
+    [req] = lookups(env)
+    assert sent_ip(req) == "127.0.0.1"
 
 
 async def test_proxy_chain_from_the_trusted_proxy(env):
     env.use(proxies="127.0.0.1, 10.9.0.0/16")
     env.portal.devices[PHONE] = "standard"
     assert (await join(env, phone=f"10.0.20.99, {PHONE}, 10.9.1.1"))[0] == 200
-    sent = {k.lower(): v for k, v in verifies(env)[0]["headers"].items()}
-    assert sent["x-forwarded-for"] == PHONE
+    assert sent_ip(lookups(env)[0]) == PHONE
 
 
 async def test_a_trusted_proxy_that_names_nobody_gets_nobody_in(env):
     status, body = await join(env, phone=None)       # the proxy sent no X-Forwarded-For
     assert status == 503 and body["code"] == "verification_unavailable"
     assert (await join(env, phone="not-an-address"))[0] == 503
-    assert verifies(env) == []
+    assert lookups(env) == []
 
 
 # --- after joining -----------------------------------------------------------------------------
@@ -241,10 +272,10 @@ async def test_actions_are_checked_again_and_a_pass_is_remembered_briefly(env):
     await join(env)
     assert (await get(env, "search", q="love"))[0] == 200
     assert (await post(env, "add", uri="x://t/1"))[0] == 200
-    assert len(verifies(env)) == 1          # the join (always asked), then remembered for a moment
+    assert len(lookups(env)) == 1          # the join (always asked), then remembered for a moment
     env.clock.now += gp.CACHE_SECONDS + 0.1
     assert (await post(env, "skip", currentItemId=env.client.player_queues.current))[0] == 200
-    assert len(verifies(env)) == 2
+    assert len(lookups(env)) == 2
 
 
 async def test_revoked_mid_session_loses_their_place(env):
@@ -298,7 +329,7 @@ async def test_a_session_from_another_address_is_checked_for_that_address(env):
     # within the remembered pass for PHONE, but from a new address: asked about that one
     status, _ = await get(env, "search", phone="10.0.20.7", q="love")
     assert status == 200 and env.session.guests[DEV].verified_ip == "10.0.20.7"
-    assert sent_xff(verifies(env)[-1]) == "10.0.20.7"
+    assert sent_ip(lookups(env)[-1]) == "10.0.20.7"
     status, body = await get(env, "search", phone=PHONE2, q="love")      # unregistered address
     assert status == 403 and body["code"] == "portal_denied" and DEV not in env.session.guests
 
@@ -317,12 +348,17 @@ async def test_disabled_check_makes_no_portal_requests(env):
 async def test_gate_request_itself(portal):
     """The gate against the fake portal without the guest server: the one URL, the one header."""
     portal.devices[PHONE] = "elevated"
-    gate = PortalGate(gp.PortalConfig(portal.url, "elevated", 2.0))
+    portal.names[PHONE] = "Maya Chen"
+    portal.devices[PHONE2] = "standard"
+    gate = PortalGate(gp.PortalConfig(portal.url, TOKEN, 2.0))
     try:
         answer = await gate.check(PHONE)
-        assert answer.verdict is gp.Verdict.ALLOWED and answer.portal_statement == "elevated"
-        assert (await gate.check(PHONE2)).verdict is gp.Verdict.DENIED
-        assert [r["query"] for r in verifies(NS(portal=portal))] == ["required_access=elevated"] * 2
+        assert answer == gp.Answer(gp.Verdict.ALLOWED, "elevated", "Maya Chen") and answer.elevated
+        assert await gate.check(PHONE2) == gp.Answer(gp.Verdict.ALLOWED, "standard", None)
+        assert (await gate.check("10.0.20.99")).verdict is gp.Verdict.DENIED
+        assert await gate.check(LAN_PHONE) == gp.Answer(gp.Verdict.ALLOWED, "outside-untrusted-networks")
+        assert [r["query"] for r in lookups(NS(portal=portal))] == \
+            [f"ip={PHONE}", f"ip={PHONE2}", "ip=10.0.20.99", f"ip={LAN_PHONE}"]
     finally:
         await gate.close()
         await gate.close()     # twice is fine
@@ -363,13 +399,13 @@ def named(env, phone=PHONE, name="Maya Chen", level="standard"):
 async def test_a_named_phone_learns_its_name_and_joins_under_it(env):
     named(env)
     assert await name_of(env) == (200, {"name": "Maya Chen"})
-    [req] = verifies(env)
-    assert sent_xff(req) == PHONE and req["query"] == "required_access=standard"
+    [req] = lookups(env)
+    assert sent_ip(req) == PHONE and req["query"] == f"ip={PHONE}"
     status, body = await join(env, name="")
     assert (status, body) == (200, {"name": "Maya Chen"})
     guest = env.session.guests[DEV]
     assert guest.name_verified and guest.verified_ip == PHONE and not guest.admin
-    assert len(verifies(env)) == 2                 # the join asked afresh
+    assert len(lookups(env)) == 2                 # the join asked afresh
     _, st = await get(env, "state")
     assert st["admin"] is False and "elevated" not in str(st)
 
@@ -390,26 +426,26 @@ async def test_the_name_is_for_the_callers_own_address_only(env):
     status, body = await name_of(env, ip=PHONE2, address=PHONE2, deviceId=DEV,
                                  headers={"X-Real-IP": PHONE2, "Forwarded": f"for={PHONE2}"})
     assert (status, body) == (200, {"name": None})
-    assert [sent_xff(r) for r in verifies(env)] == [PHONE]
+    assert [sent_ip(r) for r in lookups(env)] == [PHONE]
     # an X-Forwarded-For from a phone that isn't a trusted proxy names the phone's own socket
     env.use(proxies="")
     env.portal.untrusted.append(__import__("ipaddress").ip_network("127.0.0.0/8"))
     assert (await name_of(env, phone=PHONE2))[0] == 403          # 127.0.0.1 isn't registered
-    assert sent_xff(verifies(env)[-1]) == "127.0.0.1"
+    assert sent_ip(lookups(env)[-1]) == "127.0.0.1"
 
 
 async def test_no_name_without_a_pass(env):
     env.portal.names[PHONE] = "Maya Chen"           # a name on record, but not registered
     status, body = await name_of(env)
     assert status == 403 and body == {"error": gp.DENIED_MESSAGE, "code": "portal_denied"}
-    env.portal.devices[PHONE] = "standard"
-    env.use(access="elevated")                      # registered, but not enough for the check
-    env.portal.name_mode = "on-denial"              # a portal that names it on its 403 anyway
-    status, body = await name_of(env)
-    assert status == 403 and "name" not in body and "Maya" not in str(body)
     status, body = await join(env, name="")
     assert status == 403 and env.session.guests == {}
-    env.use(access="standard")
+    # a portal that names it on a refusal anyway: not the portal's answer, so no pass and no name
+    env.portal.answer = (200, b'{"allowed": false, "name": "Maya Chen"}')
+    status, body = await name_of(env)
+    assert status == 503 and "name" not in body and "Maya" not in str(body)
+    env.portal.answer = None
+    env.portal.devices[PHONE] = "standard"
     env.portal.mode = "down"
     status, body = await name_of(env)
     assert status == 503 and body["code"] == "verification_unavailable" and "name" not in body
@@ -427,10 +463,9 @@ async def test_a_revoked_device_loses_its_name_with_its_place(env):
     assert DEV not in env.session.guests
 
 
-@pytest.mark.parametrize("mode", ["omit", "raw", "twice"])
-async def test_no_usable_name_keeps_the_name_field(env, mode):
-    named(env)
-    env.portal.name_mode = mode
+@pytest.mark.parametrize("name", [None, "", "  ", "\u200b\u202e"])
+async def test_no_usable_name_keeps_the_name_field(env, name):
+    named(env, name=name)
     assert await name_of(env) == (200, {"name": None})
     status, body = await join(env, name="")         # nothing typed, nothing from the portal
     assert status == 400 and "Enter a name" in body["error"] and env.session.guests == {}
@@ -438,11 +473,10 @@ async def test_no_usable_name_keeps_the_name_field(env, mode):
     assert not env.session.guests[DEV].name_verified
 
 
-async def test_a_garbled_name_is_no_name_and_still_a_pass(env):
-    for garbled in ("%FF%FE", "%E2%80%AE%E2%80%AE", "Maya%2"):
-        named(env, name=garbled)
-        env.portal.name_mode = "raw"                # sent exactly as given
-        assert await name_of(env) == (200, {"name": None}), garbled
+async def test_a_name_that_is_not_text_is_not_a_pass(env):
+    env.portal.answer = (200, b'{"allowed": true, "access": "standard", "name": ["Maya"]}')
+    assert (await name_of(env))[0] == 503
+    assert (await join(env, name="Sam"))[0] == 503 and env.session.guests == {}
 
 
 async def test_hostile_names_arrive_as_plain_short_text(env):
@@ -453,8 +487,7 @@ async def test_hostile_names_arrive_as_plain_short_text(env):
 
 
 async def test_phones_outside_the_guest_networks_get_no_name(env):
-    env.portal.name_mode = "outside"
-    env.portal.names["outside"] = "Maya Chen"       # even if the portal sent one there
+    env.portal.outside_name = "Maya Chen"           # even if the portal sent one there
     assert await name_of(env, phone=LAN_PHONE) == (200, {"name": None})
     assert (await join(env, phone=LAN_PHONE, name=""))[0] == 400
     assert (await join(env, phone=LAN_PHONE, name="Sam"))[0] == 200
@@ -490,7 +523,7 @@ async def test_name_with_the_check_off_asks_nobody(env):
 async def test_name_needs_the_party_link_and_is_rate_limited(env):
     named(env)
     r = await env.tc.get(f"/g/{'x' * 16}/api/name", headers={"X-Forwarded-For": PHONE})
-    assert r.status == 403 and verifies(env) == []
+    assert r.status == 403 and lookups(env) == []
     statuses = [(await name_of(env))[0] for _ in range(12)]
     assert statuses[:10] == [200] * 10 and statuses[-1] == 429
 

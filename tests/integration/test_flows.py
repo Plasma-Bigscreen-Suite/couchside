@@ -472,14 +472,15 @@ async def test_turning_guest_mode_off_closes_the_page_and_a_new_session_has_a_ne
 
 async def test_guest_wifi_check_from_settings_to_a_phone(house):
     """The owner turns the guest Wi-Fi check on in Settings; phones then join only when the
-    portal (tests/fake_portal.py, over HTTP) lets them in, and it never makes an admin."""
-    from tests.fake_portal import FakePortal
+    portal (tests/fake_portal.py, over HTTP) lets them in."""
+    from couchside.core.settings import save_secret
+    from tests.fake_portal import TOKEN, FakePortal
     portal = await FakePortal().start()
     ctl = house.ctl
     try:
+        save_secret("portal_token", TOKEN)
         ctl.toggleGuestPortal()
         ctl.setGuestPortalUrl(portal.url)
-        ctl.cycleGuestPortalAccess()                 # elevated
         ctl.setGuestTrustedProxies("127.0.0.1")      # the phones below come "through a proxy"
         ctl.toggleGuestMode()
         await until(lambda: ctl.guestUrl != "", what="guest link")
@@ -497,8 +498,6 @@ async def test_guest_wifi_check_from_settings_to_a_phone(house):
                 raise AssertionError("guest server never answered")
             assert (await join("10.0.20.5", DEVICE, "Sam"))[1]["code"] == "portal_denied"
             portal.devices["10.0.20.5"] = "standard"
-            assert (await join("10.0.20.5", DEVICE, "Sam"))[0] == 403     # standard isn't enough
-            portal.devices["10.0.20.5"] = "elevated"
             assert (await join("10.0.20.5", DEVICE, "Sam")) == (200, {"name": "Sam"})
             await until(lambda: ctl.guestCount == 1, what="Sam on the TV")
             assert ctl.guestRows[0]["admin"] is False
@@ -506,7 +505,7 @@ async def test_guest_wifi_check_from_settings_to_a_phone(house):
             status, body = await join("10.0.20.6", OTHER, "Alex")
             assert (status, body["error"]) == (503, "Guest verification is unavailable")
             assert ctl.guestCount == 1
-            assert {r["query"] for r in portal.requests} == {"required_access=elevated"}
+            assert [r["query"] for r in portal.requests] == ["ip=10.0.20.5"] * 2 + ["ip=10.0.20.6"]
     finally:
         if ctl.guestMode:
             ctl.toggleGuestMode()

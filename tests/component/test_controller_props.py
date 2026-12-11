@@ -1976,29 +1976,23 @@ def test_guest_portal_check_is_off_by_default(ctl):
     assert not ctl.guestPortalEnabled and ctl._portal_gate is None
     assert ctl.guestPortalUrl == "http://guest-wifi-portal:8080" and ctl.guestPortalAccess == "standard"
     assert ctl.guestPortalTimeout == 3 and ctl.guestTrustedProxies == ""
-    assert ctl.guestPortalCheckUrl == "http://guest-wifi-portal:8080/auth/verify?required_access=standard"
+    assert ctl.guestPortalCheckUrl == "http://guest-wifi-portal:8080/auth/lookup"
     # the server the controller makes is told "off"
     server = ctl._make_guest_server()
     assert server._portal() is None
 
 
 async def test_guest_portal_settings_are_validated_saved_and_used(ctl):
-    from couchside.core.settings import load_settings
+    from couchside.core.settings import load_settings, save_secret
+    save_secret("portal_token", "lookup-token-0123456789abcdefghijklmnop")
     changed = []
     ctl.guestChanged.connect(lambda: changed.append(1))
     ctl.toggleGuestPortal()
     gate = ctl._portal_gate
     assert ctl.guestPortalEnabled and gate is not None and changed
-    assert gate.config.url == "http://guest-wifi-portal:8080/auth/verify?required_access=standard"
+    assert gate.config.url_for("10.0.20.5") == "http://guest-wifi-portal:8080/auth/lookup?ip=10.0.20.5"
+    assert gate.config.token == "lookup-token-0123456789abcdefghijklmnop"
     assert ctl._make_guest_server()._portal() is gate
-    ctl.cycleGuestPortalAccess()
-    assert ctl.guestPortalAccess == "elevated" and ctl._portal_gate.config.required_access == "elevated"
-    assert ctl.guestPortalCheckUrl.endswith("required_access=elevated")
-    ctl.cycleGuestPortalAccess()
-    assert ctl.guestPortalAccess == "standard"
-    ctl._settings.guest_portal_access = "bogus"          # hand-edited: back to the first level
-    ctl.cycleGuestPortalAccess()
-    assert ctl.guestPortalAccess == "standard"
     seen = []
     for _ in range(5):
         ctl.cycleGuestPortalTimeout()

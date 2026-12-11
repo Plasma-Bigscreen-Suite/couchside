@@ -887,9 +887,10 @@ class AppController(QObject):
     # --- guest Wi-Fi portal check ----------------------------------------------------
     def _build_portal_gate(self) -> guest_portal.PortalGate | None:
         try:
-            config = guest_portal.config_from_settings(self._settings)
+            config = guest_portal.config_from_settings(self._settings,
+                                                       load_secret(guest_portal.TOKEN_FILE))
         except ValueError as e:
-            # only a hand-edited settings file gets here: nobody joins until it is fixed
+            # a hand-edited settings file, or no lookup token saved: nobody joins until it is fixed
             log.warning("guest portal settings are not valid (%s): every check fails", e)
             return guest_portal.PortalGate(None)
         return guest_portal.PortalGate(config) if config is not None else None
@@ -931,7 +932,7 @@ class AppController(QObject):
 
     @Slot()
     def cycleGuestPortalAccess(self) -> None:
-        levels = guest_portal.ACCESS_LEVELS
+        levels = ("standard", "elevated")
         now = self._settings.guest_portal_access
         self._settings.guest_portal_access = levels[(levels.index(now) + 1) % len(levels)] \
             if now in levels else levels[0]
@@ -949,10 +950,10 @@ class AppController(QObject):
 
     @Property(str, notify=guestChanged)
     def guestPortalCheckUrl(self) -> str:
-        """The address the TV asks, shown in Settings ("" when the settings don't validate)."""
+        """The address the TV asks (without the phone's address), shown in Settings ("" when the
+        settings don't validate)."""
         try:
-            st = self._settings
-            return guest_portal.verify_url(st.guest_portal_url, st.guest_portal_access)
+            return guest_portal.normalize_url(self._settings.guest_portal_url) + guest_portal.LOOKUP_PATH
         except ValueError:
             return ""
 
