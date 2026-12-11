@@ -213,3 +213,28 @@ def test_the_portal_lookup_token_has_its_own_private_file(tmp_path, monkeypatch)
     save_settings(AppSettings(guest_portal_enabled=True))
     saved = (tmp_path / "couchside" / "settings.json").read_text()
     assert "lookup-token" not in saved and not any("token" in k for k in json.loads(saved))
+
+
+def test_autoplay_playlists_round_trip(tmp_path):
+    p = tmp_path / "settings.json"
+    entry = {"uri": "spotify://playlist/abc", "name": "Friday Night", "source": "Spotify"}
+    assert AppSettings().autoplay_playlists == []
+    save_settings(AppSettings(autoplay_playlists=[entry]), p)
+    assert json.loads(p.read_text())["autoplay_playlists"] == [entry]
+    assert load_settings(p).autoplay_playlists == [entry]
+
+
+def test_malformed_autoplay_playlists_are_dropped_on_load(tmp_path):
+    p = tmp_path / "settings.json"
+    good = {"uri": "spotify://playlist/abc", "name": "Friday Night", "source": "Spotify"}
+    p.write_text(json.dumps({"autoplay_playlists": [
+        good, "junk", {"uri": "x://playlist/1"}, {"uri": "", "name": "a", "source": "b"},
+        {"uri": 5, "name": "a", "source": "b"}, {"uri": "x" * 501, "name": "a", "source": "b"},
+        dict(good), {**good, "uri": "ytmusic://playlist/x", "extra": 1}]}))
+    assert load_settings(p).autoplay_playlists == [
+        good, {"uri": "ytmusic://playlist/x", "name": "Friday Night", "source": "Spotify"}]
+    p.write_text(json.dumps({"autoplay_playlists": "nope"}))
+    assert load_settings(p).autoplay_playlists == []
+    many = [{"uri": f"x://playlist/{n}", "name": "a", "source": "b"} for n in range(15)]
+    p.write_text(json.dumps({"autoplay_playlists": many}))
+    assert load_settings(p).autoplay_playlists == many[:10]
