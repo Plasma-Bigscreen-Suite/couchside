@@ -536,3 +536,172 @@ async def test_names_and_addresses_are_not_logged(env, caplog):
     env.portal.mode = "down"
     await name_of(env)
     assert "Maya" not in caplog.text and PHONE not in caplog.text
+
+
+# --- admin from the portal's level ------------------------------------------------------------
+ADMIN_CALLS = (("admin/volume", {"level": 10}), ("admin/shuffle", {"on": True}),
+               ("admin/guest", {"guestId": "x", "action": "reset"}))
+
+
+def later(env):
+    """Past the remembered 5-second pass: the next checked action asks the portal again."""
+    env.clock.now += gp.CACHE_SECONDS + 0.1
+
+
+async def test_an_elevated_phone_joins_as_an_admin_without_a_code(env):
+    named(env, level="elevated")
+    assert await join(env, name="") == (200, {"name": "Maya Chen"})
+    status, st = await get(env, "state")
+    assert status == 200 and st["admin"] is True and "adminInfo" in st
+    rows = [(g["name"], g["admin"], g["you"]) for g in st["adminInfo"]["guests"]]
+    assert rows == [("Maya Chen", True, True)]
+    assert "elevated" not in str(st)                    # the level itself isn't shown
+    assert (await post(env, "admin/volume", level=10))[0] == 200
+    assert env.host.calls == [("volume", 10)]
+    assert env.events == ["admin"]                      # the TV says so, as for a code
+    g = env.session.guests[DEV]
+    assert g.portal_admin and not g.host_admin
+
+
+@pytest.mark.parametrize("phone", [PHONE, LAN_PHONE])
+async def test_standard_and_outside_phones_are_plain_guests_and_can_use_the_code(env, phone):
+    env.portal.devices[PHONE] = "standard"
+    assert (await join(env, phone=phone))[0] == 200
+    _, st = await get(env, "state", phone=phone)
+    assert st["admin"] is False and "adminInfo" not in st
+    for route, body in ADMIN_CALLS:
+        status, data = await post(env, route, phone=phone, **body)
+        assert status == 403 and "admin" in data["error"], route
+    assert env.host.calls == [] and env.events == []
+    code = env.session.new_admin_code(now=1000.0)
+    assert (await post(env, "code", phone=phone, code=code))[0] == 200
+    assert env.session.guests[DEV].admin and env.session.guests[DEV].host_admin
+
+
+async def test_demoted_in_the_portal_loses_admin_after_the_pass(env):
+    env.portal.devices[PHONE] = "elevated"
+    await join(env)
+    assert (await post(env, "admin/shuffle", on=True))[0] == 200
+    env.portal.devices[PHONE] = "standard"              # demoted in the portal
+    assert (await post(env, "admin/shuffle", on=False))[0] == 200     # within the 5 s pass
+    later(env)
+    status, data = await post(env, "admin/shuffle", on=True)
+    assert status == 403 and "admin" in data["error"]
+    assert (await get(env, "state"))[1]["admin"] is False
+    assert env.host.calls == [("shuffle", True), ("shuffle", False)]
+    assert DEV in env.session.guests                    # still at the party, as a plain guest
+
+
+async def test_elevated_in_the_portal_becomes_an_admin_on_the_next_checked_action(env):
+    env.portal.devices[PHONE] = "standard"
+    await join(env)
+    env.portal.devices[PHONE] = "elevated"
+    later(env)
+    assert (await get(env, "search", q="love"))[0] == 200
+    assert (await get(env, "state"))[1]["admin"] is True
+    assert env.events == ["admin"]
+
+
+async def test_elevated_in_the_portal_reaches_an_admin_endpoint_on_the_first_try(env):
+    env.portal.devices[PHONE] = "standard"
+    await join(env)
+    env.portal.devices[PHONE] = "elevated"
+    later(env)
+    assert (await post(env, "admin/volume", level=20))[0] == 200
+    assert env.host.calls == [("volume", 20)]
+
+
+async def test_elevated_in_the_portal_becomes_an_admin_on_reload(env):
+    env.portal.devices[PHONE] = "standard"
+    await join(env)
+    env.portal.devices[PHONE] = "elevated"
+    assert (await join(env))[0] == 200                  # the page reloads: joining asks afresh
+    assert (await get(env, "state"))[1]["admin"] is True
+
+
+async def test_a_refusal_mid_party_removes_a_portal_admin(env):
+    env.portal.devices[PHONE] = "elevated"
+    await join(env)
+    del env.portal.devices[PHONE]                       # revoked in the portal
+    later(env)
+    status, body = await post(env, "admin/volume", level=5)
+    assert status == 403 and body["code"] == "portal_denied"
+    assert DEV not in env.session.guests and env.host.calls == []
+
+
+@pytest.mark.parametrize("failure", ["401", "404", "503", "timeout"])
+async def test_an_outage_keeps_the_guest_and_their_admin_but_refuses_actions(env, failure):
+    env.portal.devices[PHONE] = "elevated"
+    await join(env)
+    later(env)
+    if failure == "401":
+        env.use(token="wrong-token-0123456789abcdefghijklmn")
+    elif failure == "404":
+        env.portal.token = ""
+    elif failure == "503":
+        env.portal.mode = "down"
+    else:
+        env.use(timeout=0.2)
+        env.portal.mode, env.portal.delay = "slow", 2
+    status, body = await post(env, "admin/volume", level=5)
+    assert (status, body["code"]) == (503, "verification_unavailable")
+    assert env.session.guests[DEV].admin and (await get(env, "state"))[1]["admin"] is True
+    assert env.host.calls == []
+    env.use()
+    env.portal.mode, env.portal.token = "", TOKEN
+    assert (await post(env, "admin/volume", level=5))[0] == 200
+
+
+async def test_host_revoke_of_a_portal_admin_holds_across_later_checks(env):
+    env.portal.devices[PHONE] = "elevated"
+    await join(env)
+    public_id = env.session.guests[DEV].public_id
+    env.session.revoke(public_id)                       # Revoke on the TV
+    for _ in range(3):
+        later(env)
+        status, _ = await post(env, "admin/volume", level=5)
+        assert status == 403
+        assert (await get(env, "search", q="love"))[0] == 200     # still a guest
+    assert (await join(env))[0] == 200                  # reloading doesn't undo it either
+    assert (await get(env, "state"))[1]["admin"] is False and env.host.calls == []
+    env.session.promote(public_id)                      # Promote on the TV does
+    assert (await post(env, "admin/volume", level=5))[0] == 200
+
+
+async def test_a_code_admin_demoted_in_the_portal_stays_an_admin(env):
+    env.portal.devices[PHONE] = "elevated"
+    await join(env)
+    code = env.session.new_admin_code(now=1000.0)
+    assert (await post(env, "code", code=code))[0] == 200
+    env.portal.devices[PHONE] = "standard"
+    later(env)
+    assert (await post(env, "admin/volume", level=5))[0] == 200
+    g = env.session.guests[DEV]
+    assert g.admin and g.host_admin and not g.portal_admin
+
+
+async def test_an_admin_whose_phone_changes_address_is_checked_afresh(env):
+    env.portal.devices.update({PHONE: "elevated", PHONE2: "standard"})
+    await join(env)
+    # within the pass remembered for PHONE, but from a new address: asked about that one
+    status, data = await post(env, "admin/volume", phone=PHONE2, level=5)
+    assert status == 403 and "admin" in data["error"]
+    assert sent_ip(lookups(env)[-1]) == PHONE2 and env.session.guests[DEV].verified_ip == PHONE2
+    status, _ = await post(env, "admin/volume", phone=PHONE, level=6)      # back: asked again
+    assert status == 200 and sent_ip(lookups(env)[-1]) == PHONE
+    assert env.host.calls == [("volume", 6)]
+
+
+async def test_the_tv_hears_of_each_portal_admin_once(env):
+    env.portal.devices.update({PHONE: "elevated", PHONE2: "elevated"})
+    await join(env)
+    await join(env)                                     # a reload
+    env.portal.devices[PHONE] = "standard"
+    later(env)
+    await get(env, "search", q="x")
+    env.portal.devices[PHONE] = "elevated"
+    later(env)
+    await get(env, "search", q="x")
+    assert env.session.guests[DEV].admin and env.events == ["admin"]
+    await join(env, phone=PHONE2, dev=DEV2, name="Eli")
+    assert env.events == ["admin", "admin"]

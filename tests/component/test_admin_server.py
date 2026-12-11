@@ -142,3 +142,19 @@ async def test_revoked_admin_is_refused_at_once(env):
     status, _ = await post(env, "admin/shuffle", on=False)
     assert status == 403
     assert (await state(env))["admin"] is False
+
+
+async def test_portal_and_host_admins_are_both_admins_and_listed_as_such(env):
+    me, other = env.session.guests[DEV], env.session.guests[OTHER]
+    assert env.session.set_portal_level(me, elevated=True)
+    env.session.promote(other.public_id)
+    st = await state(env)
+    assert st["admin"] is True and [g["admin"] for g in st["adminInfo"]["guests"]] == [True, True]
+    assert (await post(env, "admin/shuffle", on=True))[0] == 200
+    # admins can't act on each other, whichever way they became one
+    for dev, target in ((DEV, other), (OTHER, me)):
+        status, data = await post(env, "admin/guest", dev=dev, guestId=target.public_id, action="remove")
+        assert status == 400 and "another admin" in data["error"]
+    env.session.revoke(me.public_id)
+    assert (await post(env, "admin/shuffle", on=False))[0] == 403
+    assert env.host.calls == [("shuffle", True)]

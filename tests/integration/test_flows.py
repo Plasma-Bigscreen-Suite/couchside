@@ -511,3 +511,56 @@ async def test_guest_wifi_check_from_settings_to_a_phone(house):
             ctl.toggleGuestMode()
         await settle(0.1)
         await portal.stop()
+
+
+async def test_a_phone_the_portal_marks_elevated_gets_the_admin_page(house):
+    """An elevated device joins as an admin without a code; the TV lists it as Admin and says so
+    once; Revoke on the TV holds against the portal until Promote."""
+    from couchside.core.settings import save_secret
+    from tests.fake_portal import TOKEN, FakePortal
+    portal = await FakePortal().start()
+    ctl = house.ctl
+    phone = "10.0.20.5"
+    try:
+        save_secret("portal_token", TOKEN)
+        ctl.toggleGuestPortal()
+        ctl.setGuestPortalUrl(portal.url)
+        ctl.setGuestTrustedProxies("127.0.0.1")
+        portal.devices[phone], portal.names[phone] = "elevated", "Maya Chen"
+        ctl.toggleGuestMode()
+        await until(lambda: ctl.guestUrl != "", what="guest link")
+        token = ctl.guestUrl.rstrip("/").rsplit("/", 1)[-1]
+        base = f"http://127.0.0.1:{house.settings.guest_port}/g/{token}/"
+        headers = {"X-Forwarded-For": phone}
+        async with aiohttp.ClientSession() as http:
+            async def join():
+                for _ in range(100):                   # the server starts in the background
+                    try:
+                        async with http.post(base + "api/join", json={"deviceId": DEVICE, "name": ""},
+                                             headers=headers) as r:
+                            return r.status, await r.json()
+                    except aiohttp.ClientError:
+                        await settle(0.02)
+                raise AssertionError("guest server never answered")
+
+            async def state():
+                async with http.get(base + "api/state", params={"deviceId": DEVICE}, headers=headers) as r:
+                    return await r.json()
+            assert await join() == (200, {"name": "Maya Chen"})
+            await until(lambda: ctl.guestCount == 1, what="Maya on the TV")
+            assert ctl.guestRows[0]["admin"] is True and "Maya Chen is now an admin" in ctl.toast
+            st = await state()
+            assert st["admin"] is True and "adminInfo" in st
+            maya = ctl.guestRows[0]["id"]
+            ctl.guestAction(maya, "revoke")
+            assert ctl.guestRows[0]["admin"] is False and (await state())["admin"] is False
+            assert await join() == (200, {"name": "Maya Chen"})      # the portal still says elevated
+            assert ctl.guestRows[0]["admin"] is False and (await state())["admin"] is False
+            ctl.guestAction(maya, "promote")
+            assert ctl.guestRows[0]["admin"] is True and (await state())["admin"] is True
+            assert all(r["path"] == "/auth/lookup" for r in portal.requests)
+    finally:
+        if ctl.guestMode:
+            ctl.toggleGuestMode()
+        await settle(0.1)
+        await portal.stop()
