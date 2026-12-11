@@ -69,7 +69,8 @@ from couchside.sendspin.runner import (
 )
 
 log = logging.getLogger(__name__)
-
+# a check forced from Settings that Flatpak never answers is given up after this (seconds)
+FORCE_CHECK_TIMEOUT = 60.0
 
 _FAIL_TEXT = {
     "now": "Couldn't play that", "next": "Couldn't add it as next", "add": "Couldn't add to the queue",
@@ -176,6 +177,9 @@ class AppController(QObject):
         self._update_state = "checking"   # checking/current/available/updating/restarting/unavailable
         self._update_percent = 0
         self._newer_installed = False  # the portal saw a newer build already on disk
+        self._forced = False           # the running update was forced from Settings
+        self._forced_feed_newer = False   # ...and the release feed then had a newer version
+        self._forced_round = 0         # tells a timed-out forced check from the next one
         from couchside.core.audio_capture import AudioPulse
         self._pulse = AudioPulse(source=audio_devices.capture_source(
             self._settings.visualizer_source, self._settings.sendspin_audio_device))
@@ -1608,14 +1612,20 @@ class AppController(QObject):
         self._sendspin_checked = True
         self.sendspinChanged.emit()
 
+    async def _feed_has_newer(self) -> bool:
+        info = updates.build_info()
+        latest = await updates.latest_app_version(self._http.get, info["feed"])
+        return updates.is_newer(latest, info["version"])
+
+    def _may_offer(self) -> bool:
+        return self._update_state in ("current", "checking") and not self._forced
+
     async def check_app_version(self) -> None:
         """A published release newer than this build: offer it now (Flatpak's own monitor
         only looks every 30 minutes)."""
-        if self._updater is None or self._update_state not in ("current", "checking"):
+        if self._updater is None or not self._may_offer():
             return
-        info = updates.build_info()
-        latest = await updates.latest_app_version(self._http.get, info["feed"])
-        if updates.is_newer(latest, info["version"]) and self._update_state in ("current", "checking"):
+        if await self._feed_has_newer() and self._may_offer():
             self._update_state = "available"
             self.updateChanged.emit()
 
@@ -1643,22 +1653,29 @@ class AppController(QObject):
     def _on_update_available(self, info: dict) -> None:
         local, running = info.get("local-commit"), info.get("running-commit")
         self._newer_installed = bool(local and running and local != running)
-        if self._update_state in ("current", "checking", "available"):
+        if self._update_state in ("current", "checking", "available") and not self._forced:
             self._update_state = "available"
             self.updateChanged.emit()
 
     def _on_update_progress(self, p) -> None:
+        if self._forced and self._update_state == "checking":
+            self._update_state = "updating"   # Flatpak answered: from here on, as any update
         if self._update_state != "updating":
             return
+        forced = self._forced
+        if p.status != "running":
+            self._forced = False
         if p.status == "running":
             self._update_percent = p.percent
         elif p.status == "failed":
-            self._update_state = "available"
+            self._update_state = "current" if forced else "available"
             self._set_toast(f"The update didn't install: {p.error or 'unknown error'}")
         elif p.status == "empty" and not self._newer_installed:
-            # the release feed is ahead of the repo this TV pulls from (CDN caches)
             self._update_state = "current"
-            self._set_toast("The update isn't on the server yet — try again in a few minutes")
+            if forced and not self._forced_feed_newer:
+                self._set_toast("Couchside is already up to date")
+            else:  # the release feed is ahead of the repo this TV pulls from (CDN caches)
+                self._set_toast("The update isn't on the server yet — try again in a few minutes")
         elif p.status in ("done", "empty"):  # empty: a newer build is installed, not running
             self._update_state = "restarting"
             self._spawn(self._restart_into_update())
@@ -1672,7 +1689,7 @@ class AppController(QObject):
     def updateText(self) -> str:
         return {
             "checking": "Checking…",
-            "current": "Up to date",
+            "current": "Up to date — OK to check again and install",
             "available": "Update available — OK to install and restart",
             "updating": f"Updating… {self._update_percent}%",
             "restarting": "Restarting…",
@@ -1695,6 +1712,42 @@ class AppController(QObject):
                 self._set_toast("The update didn't start — try again later")
                 self.updateChanged.emit()
         self._spawn(run())
+
+    @Slot()
+    def forceUpdate(self) -> None:
+        """Ask Flatpak to update now, whatever the feed or the monitor last said."""
+        if self._updater is None or self._update_state != "current":
+            return
+        self._update_state, self._update_percent = "checking", 0
+        self._forced, self._forced_feed_newer = True, False
+        self._forced_round += 1
+        this_round = self._forced_round
+        self.updateChanged.emit()
+        self._spawn(self.check_sendspin_version())
+        self._spawn(self._give_up_forced(this_round))
+
+        async def run():
+            self._forced_feed_newer = await self._feed_has_newer()
+            if not (self._forced and self._forced_round == this_round):
+                return   # timed out while reading the feed
+            try:
+                await self._updater.update()
+            except Exception as e:
+                log.warning("update failed to start: %s", e)
+                if self._forced and self._forced_round == this_round:
+                    self._forced = False
+                    self._update_state = "current"
+                    self._set_toast("The update didn't start — try again later")
+                    self.updateChanged.emit()
+        self._spawn(run())
+
+    async def _give_up_forced(self, this_round: int) -> None:
+        await asyncio.sleep(FORCE_CHECK_TIMEOUT)
+        if self._forced and self._forced_round == this_round and self._update_state == "checking":
+            self._forced = False
+            self._update_state = "current"
+            self._set_toast("The update check didn't answer — try again later")
+            self.updateChanged.emit()
 
     async def _wait_sendspin_stopped(self, timeout: float) -> bool:
         loop = asyncio.get_running_loop()
