@@ -100,6 +100,17 @@
       </div>
       <h2>Speakers</h2>
       <div id="speakers" class="card"></div>
+      <h2>Auto-play</h2>
+      <div id="autoplay" class="card">
+        <div class="s" style="white-space:normal">When the queue runs out, songs come from:</div>
+        <div id="autoplayList"></div>
+        <form id="autoplayForm" class="inline" style="margin-top:8px">
+          <input id="autoplayQuery" type="search" maxlength="500" aria-label="Playlist link or name"
+                 placeholder="Paste a playlist link or search…" enterkeyhint="search">
+          <button id="autoplayFind" type="submit">Find</button>
+        </form>
+        <div id="autoplayResults"></div>
+      </div>
       <h2>Guests</h2>
       <div id="guests" class="card"></div>
     </section>
@@ -384,6 +395,70 @@
       }
       gl.append(row);
     }
+
+    renderAutoplay(info.autoplay || []);
+  }
+
+  // The Auto-play list is rebuilt on every refresh; the input and the Find results live next to it
+  // (not inside it), so what the admin typed and found survives. Results only re-draw their buttons.
+  let autoplayFound = null;
+  function renderAutoplay(list) {
+    const box = $("autoplayList");
+    box.replaceChildren();
+    if (!list.length)
+      box.append(el("div", "empty", "No playlists yet — add one and it will play when the queue runs out"));
+    for (const p of list) {
+      const row = el("div", "row");
+      const meta = el("div", "meta");
+      meta.append(el("div", "t", p.name), el("div", "s", p.source || ""));
+      const rm = el("button", "ghost", "Remove");
+      rm.setAttribute("aria-label", "Remove " + p.name);
+      rm.onclick = () => act(rm, "admin/autoplay", { action: "remove", uri: p.uri }, `Removed ${p.name}`);
+      row.append(meta, rm);
+      box.append(row);
+    }
+    renderAutoplayResults(list);
+  }
+
+  function renderAutoplayResults(list) {
+    const box = $("autoplayResults");
+    box.replaceChildren();
+    if (autoplayFound === null) return;
+    if (!autoplayFound.length) box.append(el("div", "empty", "Nothing found"));
+    const have = new Set(list.map((p) => p.uri));
+    for (const p of autoplayFound) {
+      const row = el("div", "row");
+      const meta = el("div", "meta");
+      const sub = [p.source, typeof p.count === "number" ? p.count + " songs" : ""].filter(Boolean).join(" · ");
+      meta.append(el("div", "t", p.name), el("div", "s", sub));
+      row.append(meta);
+      if (!have.has(p.uri)) {
+        const btn = el("button", "", "Add");
+        btn.setAttribute("aria-label", "Add " + p.name);
+        btn.onclick = async () => {
+          await act(btn, "admin/autoplay", { action: "add", uri: p.uri }, `Added ${p.name}`);
+          if (last && last.adminInfo && last.adminInfo.autoplay.some((x) => x.uri === p.uri)) {
+            autoplayFound = null;
+            $("autoplayQuery").value = "";
+            renderAutoplayResults([]);
+          }
+        };
+        row.append(btn);
+      }
+      box.append(row);
+    }
+  }
+
+  async function findPlaylists(query) {
+    const find = $("autoplayFind");
+    find.disabled = true;
+    try {
+      const res = await call("POST", "admin/autoplay/find", { deviceId, query });
+      autoplayFound = Array.isArray(res.playlists) ? res.playlists : [];
+      renderAutoplayResults(last && last.adminInfo ? last.adminInfo.autoplay : []);
+    } catch (e) {
+      if (!portalDenied(e)) toast(e.message);
+    } finally { find.disabled = false; }
   }
 
   async function act(btn, path, body, okMsg) {
@@ -455,6 +530,11 @@
     const q = $("q").value.trim();
     if (q) search(q);
     $("q").blur();
+  };
+  $("autoplayForm").onsubmit = (ev) => {
+    ev.preventDefault();
+    const query = $("autoplayQuery").value.trim();
+    if (query) findPlaylists(query);
   };
   $("codeLink").onclick = () => {
     $("codeLink").classList.add("hidden");

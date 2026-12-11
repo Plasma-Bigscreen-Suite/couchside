@@ -701,3 +701,40 @@ async def test_media_keys_from_the_remote(tv):
         await tv.press(key)
         await until(check, what=str(key))
     assert tv.screen == "queue"                        # media keys work from any screen
+
+
+async def test_guest_wifi_check_settings_with_the_remote(tv, tmp_path):
+    """On the real Settings page and controller: with the check on, the level row is gone, Down
+    walks the rows below the check in order, and the lookup token typed into its field is saved
+    to its own private file, never into settings.json, and not left on screen."""
+    import json
+    import stat
+
+    from couchside.core.paths import config_dir
+    token = "lookup-token-0123456789abcdefghijklmnop"
+    await open_screen(tv, "settings/Guest mode")
+    await tv.press_button("Guest Wi-Fi check")
+    assert tv.ctl.guestPortalEnabled
+    await settle(0.1)
+    assert "portalAccessRow" not in {i.objectName() for i in walk(tv.root) if i.isVisible()}
+    order = []
+    for _ in range(4):
+        await tv.press(Qt.Key.Key_Down)
+        order.append(tv.view.activeFocusItem().objectName())
+    assert order == ["portalTimeoutRow", "portalUrlField", "portalTokenField", "proxiesField"]
+    field = tv.named("portalTokenField")
+    assert field.property("placeholderText") == "Press OK, then paste or type the token"
+    field.forceActiveFocus()
+    await settle(0.05)
+    await tv.ok()                                       # OK starts typing
+    for ch in token:
+        QTest.keyClick(tv.view, ch)
+    await tv.press(Qt.Key.Key_Return)                   # Enter saves
+    assert tv.ctl.hasGuestPortalToken and field.property("text") == ""
+    assert field.property("placeholderText") == "Saved — leave empty to keep it"
+    path = config_dir() / "portal_token"
+    assert path.read_text() == token and stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert tv.ctl._portal_gate.config.token == token
+    saved = (config_dir() / "settings.json").read_text()
+    assert token not in saved and "guest_portal_access" not in json.loads(saved)
+    assert tv.view.activeFocusItem() is not None

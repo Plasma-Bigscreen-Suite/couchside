@@ -472,14 +472,15 @@ async def test_turning_guest_mode_off_closes_the_page_and_a_new_session_has_a_ne
 
 async def test_guest_wifi_check_from_settings_to_a_phone(house):
     """The owner turns the guest Wi-Fi check on in Settings; phones then join only when the
-    portal (tests/fake_portal.py, over HTTP) lets them in, and it never makes an admin."""
-    from tests.fake_portal import FakePortal
+    portal (tests/fake_portal.py, over HTTP) lets them in."""
+    from couchside.core.settings import save_secret
+    from tests.fake_portal import TOKEN, FakePortal
     portal = await FakePortal().start()
     ctl = house.ctl
     try:
+        save_secret("portal_token", TOKEN)
         ctl.toggleGuestPortal()
         ctl.setGuestPortalUrl(portal.url)
-        ctl.cycleGuestPortalAccess()                 # elevated
         ctl.setGuestTrustedProxies("127.0.0.1")      # the phones below come "through a proxy"
         ctl.toggleGuestMode()
         await until(lambda: ctl.guestUrl != "", what="guest link")
@@ -497,8 +498,6 @@ async def test_guest_wifi_check_from_settings_to_a_phone(house):
                 raise AssertionError("guest server never answered")
             assert (await join("10.0.20.5", DEVICE, "Sam"))[1]["code"] == "portal_denied"
             portal.devices["10.0.20.5"] = "standard"
-            assert (await join("10.0.20.5", DEVICE, "Sam"))[0] == 403     # standard isn't enough
-            portal.devices["10.0.20.5"] = "elevated"
             assert (await join("10.0.20.5", DEVICE, "Sam")) == (200, {"name": "Sam"})
             await until(lambda: ctl.guestCount == 1, what="Sam on the TV")
             assert ctl.guestRows[0]["admin"] is False
@@ -506,9 +505,123 @@ async def test_guest_wifi_check_from_settings_to_a_phone(house):
             status, body = await join("10.0.20.6", OTHER, "Alex")
             assert (status, body["error"]) == (503, "Guest verification is unavailable")
             assert ctl.guestCount == 1
-            assert {r["query"] for r in portal.requests} == {"required_access=elevated"}
+            assert [r["query"] for r in portal.requests] == ["ip=10.0.20.5"] * 2 + ["ip=10.0.20.6"]
     finally:
         if ctl.guestMode:
             ctl.toggleGuestMode()
         await settle(0.1)
         await portal.stop()
+
+
+async def test_a_phone_the_portal_marks_elevated_gets_the_admin_page(house):
+    """An elevated device joins as an admin without a code; the TV lists it as Admin and says so
+    once; Revoke on the TV holds against the portal until Promote."""
+    from couchside.core.settings import save_secret
+    from tests.fake_portal import TOKEN, FakePortal
+    portal = await FakePortal().start()
+    ctl = house.ctl
+    phone = "10.0.20.5"
+    try:
+        save_secret("portal_token", TOKEN)
+        ctl.toggleGuestPortal()
+        ctl.setGuestPortalUrl(portal.url)
+        ctl.setGuestTrustedProxies("127.0.0.1")
+        portal.devices[phone], portal.names[phone] = "elevated", "Maya Chen"
+        ctl.toggleGuestMode()
+        await until(lambda: ctl.guestUrl != "", what="guest link")
+        token = ctl.guestUrl.rstrip("/").rsplit("/", 1)[-1]
+        base = f"http://127.0.0.1:{house.settings.guest_port}/g/{token}/"
+        headers = {"X-Forwarded-For": phone}
+        async with aiohttp.ClientSession() as http:
+            async def join():
+                for _ in range(100):                   # the server starts in the background
+                    try:
+                        async with http.post(base + "api/join", json={"deviceId": DEVICE, "name": ""},
+                                             headers=headers) as r:
+                            return r.status, await r.json()
+                    except aiohttp.ClientError:
+                        await settle(0.02)
+                raise AssertionError("guest server never answered")
+
+            async def state():
+                async with http.get(base + "api/state", params={"deviceId": DEVICE}, headers=headers) as r:
+                    return await r.json()
+            assert await join() == (200, {"name": "Maya Chen"})
+            await until(lambda: ctl.guestCount == 1, what="Maya on the TV")
+            assert ctl.guestRows[0]["admin"] is True and "Maya Chen is now an admin" in ctl.toast
+            st = await state()
+            assert st["admin"] is True and "adminInfo" in st
+            maya = ctl.guestRows[0]["id"]
+            ctl.guestAction(maya, "revoke")
+            assert ctl.guestRows[0]["admin"] is False and (await state())["admin"] is False
+            assert await join() == (200, {"name": "Maya Chen"})      # the portal still says elevated
+            assert ctl.guestRows[0]["admin"] is False and (await state())["admin"] is False
+            ctl.guestAction(maya, "promote")
+            assert ctl.guestRows[0]["admin"] is True and (await state())["admin"] is True
+            assert all(r["path"] == "/auth/lookup" for r in portal.requests)
+    finally:
+        if ctl.guestMode:
+            ctl.toggleGuestMode()
+        await settle(0.1)
+        await portal.stop()
+
+
+# --- auto-play ---------------------------------------------------------------------------------
+async def test_auto_play_keeps_the_party_going_and_guests_still_go_first(party):
+    from tests.fake_ma import SPOTIFY_LINK
+    house, sam, alex, _http, _base = party
+    ctl, ma = house.ctl, house.ma
+    await sam.post("join", name="Sam")
+    await alex.post("join", name="Alex")
+    await until(lambda: ctl.guestCount == 2)
+    ctl.guestAction(next(r["id"] for r in ctl.guestRows if r["name"] == "Sam"), "promote")
+
+    # an admin pastes a link and adds the playlist; it is saved
+    status, body = await sam.post("admin/autoplay/find", query=f" {SPOTIFY_LINK}?si=share ")
+    assert status == 200 and [p["name"] for p in body["playlists"]] == ["Friday Night"]
+    uri = body["playlists"][0]["uri"]
+    assert await sam.post("admin/autoplay", action="add", uri=uri) == (200, {"ok": True})
+    entry = {"uri": uri, "name": "Friday Night", "source": "Spotify"}
+    assert load_settings().autoplay_playlists == [entry]
+    assert (await sam.get("state"))[1]["adminInfo"]["autoplay"] == [entry]
+    assert "adminInfo" not in (await alex.get("state"))[1]
+
+    # songs still waiting: nothing is added
+    ctl.next()
+    await until(lambda: ctl.title == "Glass Harbour")
+    await settle(0.2)
+    assert ma.titles() == ["Neon Tide", "Glass Harbour", "Slow Comet"]
+
+    # the last song plays: one song from the playlist follows it
+    ctl.next()
+    await until(lambda: ctl.title == "Slow Comet")
+    await until(lambda: len(ma.titles()) == 4, what="an auto-play song behind the last one")
+    auto = ma.titles()[-1]
+    assert auto in ("Paper Moons", "Tidal Love")
+    await settle(0.3)
+    assert len(ma.titles()) == 4                                   # exactly one
+
+    # a guest's song goes in ahead of it
+    await alex.get("search", q="neon")
+    assert (await alex.post("add", uri=CATALOGUE[0].uri))[0] == 200
+    assert ma.titles()[2:] == ["Slow Comet", "Neon Tide", auto]
+    await settle(0.2)
+    assert len(ma.titles()) == 5
+
+    # guest mode off: no more top-ups, the list stays
+    ctl.toggleGuestMode()
+    ctl.next()
+    await until(lambda: ctl.title == "Neon Tide")
+    ctl.next()
+    await until(lambda: ctl.title == auto)
+    await settle(0.3)
+    assert len(ma.titles()) == 5
+    assert load_settings().autoplay_playlists == [entry]
+
+    # and after a restart the list is still there
+    from couchside.ui.controller import AppController
+    again = AppController(load_settings())
+    try:
+        assert again._autoplay.playlists == [entry]
+    finally:
+        await again.close()
