@@ -156,16 +156,59 @@ async def test_search_is_rate_limited(env):
     assert 429 in codes and codes[0] == 200
 
 
+WS_HEADERS = {"Upgrade": "websocket", "Connection": "Upgrade", "Sec-WebSocket-Version": "13",
+              "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ=="}
+
+
 async def test_websockets_capped(env, monkeypatch):
     import couchside.core.guest_server as gs
     monkeypatch.setattr(gs, "MAX_SOCKETS", 2)
-    socks = [await env.tc.ws_connect(env.base + "api/ws") for _ in range(2)]
-    headers = {"Upgrade": "websocket", "Connection": "Upgrade", "Sec-WebSocket-Version": "13",
-               "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ=="}
-    r = await env.tc.get(env.base + "api/ws", headers=headers)
+    devices = ["device-one-abcdef", "device-two-abcdef", "device-three-abc"]
+    for n, device in enumerate(devices):
+        await env.tc.post(env.base + "api/join", json={"deviceId": device, "name": f"G{n}"})
+    socks = [await env.tc.ws_connect(env.base + "api/ws", params={"deviceId": d}) for d in devices[:2]]
+    r = await env.tc.get(env.base + "api/ws", params={"deviceId": devices[2]}, headers=WS_HEADERS)
     assert r.status == 503
     r.release()
     for w in socks:
+        await w.close()
+
+
+async def test_live_updates_are_for_joined_guests_only(env, monkeypatch):
+    """Anyone who saw the QR link could otherwise take every socket without joining (and
+    without the guest Wi-Fi check), and the guests' phones would lose their live updates."""
+    import couchside.core.guest_server as gs
+    monkeypatch.setattr(gs, "MAX_SOCKETS", 3)
+    for params in ({}, {"deviceId": DEV}, {"deviceId": "device-never-joined"}):
+        r = await env.tc.get(env.base + "api/ws", params=params, headers=WS_HEADERS)
+        assert r.status == 400 and "name" in (await r.json())["error"]
+    assert len(env.server._sockets) == 0
+    await join(env)
+    ws = await env.tc.ws_connect(env.base + "api/ws", params={"deviceId": DEV})
+    await asyncio.sleep(0.05)
+    assert len(env.server._sockets) == 1
+    await ws.close()
+
+
+async def test_one_guest_cannot_take_every_socket(env, monkeypatch):
+    import couchside.core.guest_server as gs
+    monkeypatch.setattr(gs, "MAX_SOCKETS", 10)
+    await join(env)
+    mine = [await env.tc.ws_connect(env.base + "api/ws", params={"deviceId": DEV})
+            for _ in range(gs.SOCKETS_PER_GUEST)]
+    r = await env.tc.get(env.base + "api/ws", params={"deviceId": DEV}, headers=WS_HEADERS)
+    assert r.status == 429
+    r.release()
+    other = "device-other-abcdef"
+    await env.tc.post(env.base + "api/join", json={"deviceId": other, "name": "Ana"})
+    theirs = await env.tc.ws_connect(env.base + "api/ws", params={"deviceId": other})
+    await asyncio.sleep(0.05)
+    env.server.notify_changed()
+    assert await asyncio.wait_for(theirs.receive_json(), 2) == {"type": "changed"}
+    await mine[0].close()                     # a closed tab frees its place
+    await asyncio.sleep(0.05)
+    again = await env.tc.ws_connect(env.base + "api/ws", params={"deviceId": DEV})
+    for w in [*mine[1:], theirs, again]:
         await w.close()
 
 
@@ -234,7 +277,7 @@ def test_lan_ip_never_loopback_when_a_lan_route_exists(monkeypatch):
             pass
     monkeypatch.setattr(gs.socket, "socket", FakeSock)
     assert gs.lan_ip("127.0.0.1") == "10.0.0.5"   # MA on this same box
-    assert gs.lan_ip("192.168.30.3") == "10.0.0.5"
+    assert gs.lan_ip("192.0.2.3") == "10.0.0.5"
 
 
 def test_the_rate_limiter_forgets_its_oldest_keys():
@@ -263,7 +306,7 @@ def test_loopback_and_no_network(monkeypatch):
             closed.append(self)
     closed = []
     monkeypatch.setattr(gs.socket, "socket", NoRoute)
-    assert gs.lan_ip("192.168.30.3") == "127.0.0.1"
+    assert gs.lan_ip("192.0.2.3") == "127.0.0.1"
     assert len(closed) == 3                          # every probe socket is closed
 
 
@@ -331,8 +374,10 @@ async def test_start_twice_listens_once_and_stop_hangs_up_the_phones(tmp_path):
     runner = server._runner
     await server.start()                           # already running: nothing new
     assert server._runner is runner
+    session.join(DEV, "Sam")
     async with aiohttp.ClientSession() as http:
-        ws = await http.ws_connect(f"http://127.0.0.1:{port}/g/{session.token}/api/ws")
+        ws = await http.ws_connect(f"http://127.0.0.1:{port}/g/{session.token}/api/ws",
+                                   params={"deviceId": DEV})
         await asyncio.sleep(0.05)
         assert len(server._sockets) == 1
         await server.stop()

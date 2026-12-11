@@ -32,6 +32,16 @@ from couchside.core.lyrics import HttpClient, LyricsFetcher, TrackInfo
 from couchside.core.lyrics_text import is_english, romanize
 from couchside.core.paths import sendspin_settings_dir
 from couchside.core.playback import Playback, find_local_player
+from couchside.core.server_binding import (
+    ServerQuestion,
+    TokenBinding,
+    address_key,
+    load_binding,
+    pick,
+    question_text,
+    same_address,
+    save_binding,
+)
 from couchside.core.settings import (
     AppSettings,
     load_secret,
@@ -105,6 +115,7 @@ class AppController(QObject):
     beatChanged = Signal()        # beatHue (the colour turns on every beat)
     qrChanged = Signal()
     healthChanged = Signal()      # problem, problems (the warning button)
+    serverQuestionChanged = Signal()   # send the token to another address? (the question)
     logsChanged = Signal()        # sendspinLog, appLog (the Logs screen)
     crossfadeChanged = Signal()   # Music Assistant's crossfade settings (Settings)
 
@@ -119,6 +130,11 @@ class AppController(QObject):
         # never moves us to another MA server (where the token would fail).
         self._preferred_server_id: str | None = None
         self._pending_server_id: str | None = None
+        # The token only goes to the address it is bound to (core/server_binding.py); another
+        # address found by discovery is asked about on screen first.
+        self._server_question: ServerQuestion | None = None
+        self._declined_addresses: set[str] = set()   # said no to, this session
+        self._tried_bound = False      # the bound address was tried since the last connect
         self.conn = Connection(self._get_url, load_token)
         self.playback = Playback(self.conn, self._get_client_id)
         self._library_rows: list[dict] = []
@@ -181,17 +197,54 @@ class AppController(QObject):
         # front; in the background or paused, nothing is held and Ambient starts as usual.
         self._app_active = False
         self._ambient_hold = IdleInhibitor()
+        self.conn.on_state(self._on_conn_state)
         self.conn.on_state(lambda _s: self._on_update())
         self.conn.on_event(self._on_event)
         self.playback.on_change(self._on_update)
 
     # --- core hooks ------------------------------------------------------
     async def _get_url(self) -> str | None:
+        """Where the next connection goes; the saved token goes with it."""
         if self._settings.server_url:
-            return self._settings.server_url
-        server = choose_server(await discover_mass(), self._preferred_server_id)
-        self._pending_server_id = server.server_id if server else None
-        return server.base_url if server else None
+            return self._settings.server_url      # typed in Settings: always wins
+        binding = load_binding()
+        if load_token() is None or (binding is not None and binding.base_url is None):
+            # No token yet, or one just typed in: discovery as on a first setup.
+            server = choose_server(await discover_mass(), self._preferred_server_id)
+            self._pending_server_id = server.server_id if server else None
+            return server.base_url if server else None
+        if binding is not None and not self._tried_bound:
+            self._tried_bound = True
+            return binding.base_url               # first the address the token belongs to
+        # It didn't answer (or nothing is bound yet): look around, but only ask.
+        url, question = pick(binding, await discover_mass(), self._declined_addresses,
+                             self._server_question)
+        self._set_server_question(question)
+        return url
+
+    def _on_conn_state(self, state: ConnState) -> None:
+        """Logged in: the token is bound to that address, with the ID the server gave."""
+        if state is not ConnState.CONNECTED or self.conn.url is None:
+            return
+        self._tried_bound = False
+        self._set_server_question(None)
+        info = getattr(self.conn.client, "server_info", None)
+        server_id = getattr(info, "server_id", None) or None
+        old = load_binding()
+        if old is not None and same_address(old.base_url, self.conn.url):
+            if old.server_id and server_id and server_id != old.server_id:
+                log.warning("Music Assistant at %s: server ID changed from %s to %s",
+                            self.conn.url, old.server_id, server_id)
+            server_id = server_id or old.server_id
+        new = TokenBinding(self.conn.url, server_id)
+        if new != old:
+            save_binding(new)
+
+    def _set_server_question(self, question: ServerQuestion | None) -> None:
+        if question != self._server_question:
+            self._server_question = question
+            self.serverQuestionChanged.emit()
+            self.changed.emit()     # statusText, needsSetup
 
     def _get_client_id(self) -> str | None:
         if self._client_id is None:
@@ -557,6 +610,8 @@ class AppController(QObject):
     def statusText(self) -> str:
         if self._pairing_error:
             return self._pairing_error
+        if self._server_question is not None:
+            return "Confirm the Music Assistant address on the screen"
         return status_text(self.conn.state, self.playback.local_player_found,
                            has_token=load_token() is not None)
 
@@ -652,7 +707,49 @@ class AppController(QObject):
 
     @Property(bool, notify=changed)
     def needsSetup(self) -> bool:
+        if self._server_question is not None:
+            return False     # the question on screen is the next step
         return needs_setup(self.conn.state, has_token=load_token() is not None)
+
+    # --- the token's server (core/server_binding.py) -----------------------------------
+    @Property(bool, notify=serverQuestionChanged)
+    def serverQuestionShown(self) -> bool:
+        return self._server_question is not None
+
+    @Property(str, notify=serverQuestionChanged)
+    def serverQuestionOld(self) -> str:
+        q = self._server_question
+        return (q.old_url or "") if q else ""
+
+    @Property(str, notify=serverQuestionChanged)
+    def serverQuestionNew(self) -> str:
+        q = self._server_question
+        return q.new_url if q else ""
+
+    @Property(str, notify=serverQuestionChanged)
+    def serverQuestionTitle(self) -> str:
+        q = self._server_question
+        return question_text(q)[0] if q else ""
+
+    @Property(str, notify=serverQuestionChanged)
+    def serverQuestionText(self) -> str:
+        q = self._server_question
+        return question_text(q)[1] if q else ""
+
+    @Slot(bool)
+    def answerServerQuestion(self, use_it: bool) -> None:
+        """Yes: the token is bound to the new address and the app connects there. No:
+        nothing is sent, and that address isn't asked about again until the app restarts."""
+        q = self._server_question
+        if q is None:
+            return
+        if use_it:
+            save_binding(TokenBinding(q.new_url))
+            self._tried_bound = False
+            self.conn.retry_now()
+        else:
+            self._declined_addresses.add(address_key(q.new_url))
+        self._set_server_question(None)
 
     # --- slots -----------------------------------------------------------
     @Slot()
@@ -1910,7 +2007,17 @@ class AppController(QObject):
     def saveConnection(self, url: str, token: str) -> None:
         self._settings.server_url = normalize_server_url(url)
         save_settings(self._settings)
+        old = load_binding()
+        if self._settings.server_url:      # a typed address: the token belongs there now
+            keep_id = old.server_id if old and same_address(old.base_url, self._settings.server_url) else None
+            save_binding(TokenBinding(self._settings.server_url, keep_id))
+        elif token.strip():
+            # A new token keeps the address the old one had; on a first setup it is bound
+            # to the server it first logs in to.
+            save_binding(old if old is not None and old.base_url else TokenBinding(None))
         if token.strip():
             save_token(token)
+        self._tried_bound = False
+        self._set_server_question(None)
         self.conn.retry_now()
         self.changed.emit()

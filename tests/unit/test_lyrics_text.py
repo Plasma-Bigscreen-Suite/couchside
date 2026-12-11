@@ -3,13 +3,13 @@ from couchside.core.lyrics_text import is_english, romanize
 
 
 def test_romanize_punjabi_lines():
-    assert romanize("ਹਾਏ, ਨੀ old school ਜਿਹੀ ਏ") == "hae, ni old school jihi e"
-    assert romanize("Hennessy ਦੇ ਵਾਂਗੂ ਨੀ ਤੂੰ ਘੁੰਮੇ ਸਾਰੇ town") == "Hennessy de vangu ni tun ghumme sare town"
-    assert romanize("ਲਾਲ ਗੱਲਾਂ ਤੋਂ ਭੁਲੇਖਾ red wine ਦਾ ਐ ਪੈਂਦਾ") == "lal gallan ton bhulekha red wine da ai painda"
+    assert romanize("ਹਾਏ, ਨੀ old film ਵਰਗੀ ਏ") == "hae, ni old film vargi e"
+    assert romanize("ਪਤੰਗ ਦੇ ਵਾਂਗੂ ਨੀ ਤੂੰ ਘੁੰਮੇ ਸਾਰਾ park") == "patang de vangu ni tun ghumme sara park"
+    assert romanize("ਮਿੱਠੀਆਂ ਗੱਲਾਂ ਤੋਂ ਪਤਾ green tea ਦਾ ਐ ਪੈਂਦਾ") == "mitthian gallan ton pata green tea da ai painda"
 
 
 def test_romanize_other_scripts():
-    assert romanize("तुम ही हो") == "tum hi ho"
+    assert romanize("तुम कहाँ हो") == "tum kahan ho"
     assert romanize("हैं") == "hain"
     assert romanize("Привет, как дела") == "Privet, kak dela"
 
@@ -25,12 +25,13 @@ def lines(*texts):
 
 
 def test_is_english():
-    assert is_english(lines("I will shelter you", "For days, for weeks, for years", "As long as you need"))
-    assert not is_english(lines("ਹਾਏ, ਨੀ old school ਜਿਹੀ ਏ", "ਨੀ ਤੇਰਾ ਕੋਈ ਮੁਕਾਬਲਾ ਨਹੀਂ"))
-    assert not is_english(lines("Despacito, quiero respirar tu cuello despacito",
-                                 "Deja que te diga cosas al oído"))
+    assert is_english(lines("Alas, my love, you do me wrong", "To cast me off discourteously",
+                            "For I have loved you well and long"))
+    assert not is_english(lines("ਹਾਏ, ਨੀ old film ਵਰਗੀ ਏ", "ਨੀ ਤੇਰਾ ਕੋਈ ਮੁਕਾਬਲਾ ਨਹੀਂ"))
+    assert not is_english(lines("¿Qué es poesía?, dices mientras clavas en mi pupila",
+                                 "tu pupila azul. ¿Qué es poesía? Poesía eres tú"))
     # romanized Punjabi
-    assert not is_english(lines("hae, ni old school jihi e", "ni tera koi mukabla nahin"))
+    assert not is_english(lines("hae, ni old film vargi e", "ni tera koi mukabla nahin"))
     assert not is_english([])
 
 

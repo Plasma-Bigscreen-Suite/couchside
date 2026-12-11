@@ -595,3 +595,61 @@ async def test_settings_change_music_assistants_crossfade(ui, monkeypatch):
     press(view, Qt.Key.Key_Up, 2)
     assert "crossfadeRow" in focus_path(view)
     assert problems(messages) == []
+
+
+async def test_the_server_question_is_answered_with_the_remote(ui):
+    """Another Music Assistant address was found: the question covers everything, Not now has
+    the focus, Left/Right move between the two answers, Back is Not now."""
+    import json
+
+    from couchside.core.server_binding import ServerQuestion
+    view, ctl, messages = ui
+    go(view, "queue")
+    ask = ServerQuestion(old_url="http://192.0.2.10:8095", new_url="http://192.0.2.20:8095", same_id=False)
+    ctl._set_server_question(ask)
+    pump(0.2)
+    question = named(view, "serverQuestion")
+    assert question.property("visible") is True
+    assert "serverQuestionNo" in focus_path(view)
+    assert named(view, "serverQuestionNo").property("text") == "Not now"
+    press(view, Qt.Key.Key_Right)
+    assert "serverQuestionYes" in focus_path(view)
+    press(view, Qt.Key.Key_Down)               # nothing behind it reacts
+    assert "serverQuestionYes" in focus_path(view)
+    press(view, Qt.Key.Key_Left)
+    assert "serverQuestionNo" in focus_path(view)
+    back(view)                                 # Back = Not now
+    assert question.property("visible") is False and not ctl.serverQuestionShown
+    assert screen(view) == "queue" and view.activeFocusItem() is not None
+    assert "http://192.0.2.20:8095" in ctl._declined_addresses
+
+    ctl._set_server_question(ask)
+    pump(0.2)
+    press(view, Qt.Key.Key_Right)
+    press(view, Qt.Key.Key_Return)             # Use this address
+    pump(0.1)
+    assert question.property("visible") is False
+    stored = json.loads((Path(os.environ["XDG_CONFIG_HOME"]) / "couchside/token_server.json").read_text())
+    assert stored["base_url"] == "http://192.0.2.20:8095"
+    assert not problems(messages)
+
+
+@pytest.mark.parametrize("key", [Qt.Key.Key_Escape, Qt.Key.Key_Back])
+async def test_shell_on_its_own_goes_back_with_its_shortcut(ui, key):
+    view, _ctl, _messages = ui
+    go(view, "queue")
+    press(view, key)
+    assert screen(view) == "now"
+
+
+async def test_the_app_window_can_switch_shells_back_shortcut_off(ui):
+    """App.qml does: there KDE Bigscreen UI's BackHandler calls goBack, so one press never
+    runs it twice (tests/real_library/back_keys.py checks that path)."""
+    view, _ctl, _messages = ui
+    view.rootObject().setProperty("backShortcut", False)
+    go(view, "queue")
+    press(view, Qt.Key.Key_Escape)
+    press(view, Qt.Key.Key_Back)
+    assert screen(view) == "queue"
+    back(view)                                  # goBack itself is unchanged
+    assert screen(view) == "now"

@@ -8,7 +8,7 @@ Rectangle {
     property real u: 1
     anchors.fill: parent
     color: "#f007070b"
-    // While shown it holds focus and swallows keys; Back is a window Shortcut.
+    // While shown it holds focus and swallows keys; Back is handled for the whole window.
     focus: visible
     Keys.onPressed: (event) => { event.accepted = true }
 

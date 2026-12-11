@@ -9,7 +9,7 @@ Rectangle {
     anchors.fill: parent
     color: "#f007070b"
     // While shown it holds focus and swallows keys, so nothing hidden behind it reacts.
-    // Back and media keys are window Shortcuts and still work.
+    // Back and the media keys are handled for the whole window and still work.
     focus: visible
     Keys.onPressed: (event) => { event.accepted = true }
 

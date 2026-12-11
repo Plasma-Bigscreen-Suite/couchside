@@ -1,6 +1,6 @@
 from couchside.core.translate import DeepLTranslator, GoogleTranslator, LibreTranslator
 
-LINES = ["ਹਾਏ, ਨੀ old school ਜਿਹੀ ਏ", "ਲਾਲ ਗੱਲਾਂ"]
+LINES = ["ਹਾਏ, ਨੀ old film ਵਰਗੀ ਏ", "ਮਿੱਠੀਆਂ ਗੱਲਾਂ"]
 
 
 class Http:
@@ -22,8 +22,8 @@ class Http:
 
 
 async def test_google_one_request_split_back_into_lines():
-    http = Http((200, [[["Hey, it's not like old school\n", "x"], ["red things", "y"]], None, "pa"]))
-    assert await GoogleTranslator(http).translate(LINES) == ["Hey, it's not like old school", "red things"]
+    http = Http((200, [[["Oh, she is like an old film\n", "x"], ["sweet talk", "y"]], None, "pa"]))
+    assert await GoogleTranslator(http).translate(LINES) == ["Oh, she is like an old film", "sweet talk"]
     method, url, params, _ = http.calls[0]
     assert method == "GET" and url == "https://translate.googleapis.com/translate_a/single"
     assert params["q"] == "\n".join(LINES) and params["tl"] == "en" and params["sl"] == "auto"
@@ -40,8 +40,8 @@ async def test_blank_lines_keep_their_place():
 
 
 async def test_deepl_free_and_pro_hosts():
-    http = Http((200, {"translations": [{"text": "Hey"}, {"text": "red things"}]}))
-    assert await DeepLTranslator(http, "abc:fx").translate(LINES) == ["Hey", "red things"]
+    http = Http((200, {"translations": [{"text": "Hey"}, {"text": "sweet talk"}]}))
+    assert await DeepLTranslator(http, "abc:fx").translate(LINES) == ["Hey", "sweet talk"]
     _method, url, body, headers = http.calls[0]
     assert url == "https://api-free.deepl.com/v2/translate"
     assert body == {"text": LINES, "target_lang": "EN-US"}
@@ -56,9 +56,9 @@ async def test_deepl_without_key_is_none():
 
 
 async def test_libretranslate_request():
-    http = Http((200, {"translatedText": ["Hey", "red things"]}))
+    http = Http((200, {"translatedText": ["Hey", "sweet talk"]}))
     t = LibreTranslator(http, "http://pi.local:5000/", api_key="k")
-    assert await t.translate(LINES) == ["Hey", "red things"]
+    assert await t.translate(LINES) == ["Hey", "sweet talk"]
     _, url, body, _ = http.calls[0]
     assert url == "http://pi.local:5000/translate"
     assert body == {"q": LINES, "source": "auto", "target": "en", "format": "text", "api_key": "k"}
