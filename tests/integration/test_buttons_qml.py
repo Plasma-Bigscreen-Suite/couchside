@@ -623,6 +623,45 @@ async def test_group_editor_cancel_and_edit(tv):
     await until(lambda: not any(r["isGroup"] for r in tv.ctl.speakerRows))
 
 
+async def test_update_row_checks_now_when_up_to_date_and_installs_when_available(tv, monkeypatch):
+    import couchside.ui.controller as c
+    from couchside.core.flatpak_portal import Progress
+    from tests.component.test_controller_props import FakeUpdater
+    monkeypatch.setattr(c.updates, "build_info", lambda: {"version": "0.7.3", "commit": "", "feed": "https://f/latest.json"})
+
+    async def latest(*_a):
+        return "0.7.3"
+    monkeypatch.setattr(c.updates, "latest_app_version", latest)
+    monkeypatch.setattr(c.updates, "latest_sendspin_version", latest)
+    up = FakeUpdater(replies=[])
+    await tv.ctl.start_update_monitor(up)
+    await open_screen(tv, "settings/Updates")
+    row = tv.find("Couchside (version)")
+
+    def shows():
+        return row.property("value"), row.property("hint")
+    assert shows() == ("Check now", "Up to date — OK to check again and install")
+    await tv.press_button("Couchside (version)")
+    await until(lambda: up.updates == 1)
+    assert shows() == ("", "Checking…")
+    await tv.ok()                                      # OK again while checking: nothing
+    up.on_progress(Progress("running", 40, ""))
+    await settle(0.05)
+    assert shows() == ("", "Updating… 40%")
+    await tv.ok()                                      # nor while updating
+    up.on_progress(Progress("empty", 0, ""))
+    await settle(0.05)
+    assert up.updates == 1 and tv.ctl.toast == "Couchside is already up to date"
+    assert shows() == ("Check now", "Up to date — OK to check again and install")
+    up.on_available({"remote-commit": "new"})
+    await settle(0.05)
+    assert shows() == ("Install", "Update available — OK to install and restart")
+    await tv.ok()
+    await until(lambda: up.updates == 2 and tv.ctl.updateState == "updating")
+    assert tv.ctl.toast == "Couchside is already up to date"   # an install, not a forced check
+    assert tv.view.activeFocusItem() is not None
+
+
 async def test_back_on_now_playing_asks_before_exiting(tv):
     await tv.go("now")
     await tv.back()
