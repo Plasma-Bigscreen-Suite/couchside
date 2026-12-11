@@ -12,6 +12,7 @@ that pick.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import random
 import re
@@ -21,6 +22,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from couchside.core import library
+from couchside.core.guest_actions import _queue, _upcoming
 from couchside.core.guests import GuestError
 from couchside.core.settings import MAX_AUTOPLAY_PLAYLISTS, clean_playlists
 
@@ -131,6 +133,7 @@ class Autoplay:
         self._rng = rng or random.Random()
         self._tracks: dict[str, tuple[float, list[str]]] = {}   # playlist URI -> (read at, songs)
         self._played: set[str] = set()                          # picked this round
+        self._backoff_until = float("-inf")
 
     # --- the list ------------------------------------------------------------------------
     @property
@@ -146,6 +149,7 @@ class Autoplay:
         if len(self._list) >= MAX_PLAYLISTS:
             raise GuestError(f"Auto-play can hold {MAX_PLAYLISTS} playlists")
         self._list.append(clean[0])
+        self._backoff_until = float("-inf")   # a new playlist gets its chance straight away
 
     def remove(self, uri: str) -> None:
         """A song of it already in the queue stays there; later picks leave the playlist out."""
@@ -199,3 +203,44 @@ class Autoplay:
     async def pick(self, client: Any, skip: set[str]) -> str | None:
         """A track URI from the listed playlists, never one in `skip` (None: nothing to pick)."""
         return self._choose(await self._pool(client), skip)
+
+    # --- topping up ----------------------------------------------------------------------
+    def ready(self) -> bool:
+        """Something to play from and no back-off running (cheap: no Music Assistant call)."""
+        return bool(self._list) and self._clock() >= self._backoff_until
+
+    def _back_off(self, why: str) -> None:
+        self._backoff_until = self._clock() + BACKOFF_SECONDS
+        log.warning("auto-play: %s; trying again in %s s", why, BACKOFF_SECONDS)
+
+    async def top_up(self, client: Any, queue_id: str, lock: asyncio.Lock) -> bool:
+        """Add one song to the end of the queue when nothing is waiting after the current one.
+
+        Runs under `lock` (the guest session's), so it never interleaves with a guest's add, and
+        reads the queue afresh there: two top-ups at once add one song. The song playing is not
+        picked unless it is the only one there is. Nothing to add, a refused add or Music
+        Assistant not answering starts a back-off of BACKOFF_SECONDS; never raises. True when a
+        song was added."""
+        if not self.ready():
+            return False
+        async with lock:
+            if not self.ready():
+                return False
+            try:
+                current, items = await _queue(client, queue_id)
+                if _upcoming(current, items):
+                    return False
+                playing = {getattr(getattr(i, "media_item", None), "uri", None)
+                           for i in items if i.queue_item_id == current} - {None}
+                pool = await self._pool(client)
+                uri = self._choose(pool, playing) or self._choose(pool, set())
+                if uri is None:
+                    self._back_off("no song to add")
+                    return False
+                if not await library.play(client, queue_id, uri, "add"):
+                    self._back_off(f"Music Assistant didn't add {uri}")
+                    return False
+                return True
+            except Exception as e:
+                self._back_off(f"top-up failed: {e}")
+                return False

@@ -326,3 +326,194 @@ def test_source_names():
     assert ap.source_name(pl("filesystem_local")) == "Local files"
     assert ap.source_name(pl("someservice")) == "someservice"
     assert ap.source_name(NS()) == ""
+
+
+# --- topping up the queue --------------------------------------------------------------------
+def house_at_last_song():
+    """The fake house with its last queued song playing: nothing waiting after it."""
+    from tests.fake_ma import TV
+    m = ma()
+    q = m.player_queues.items[TV]
+    q.current_id = q.items[-1].queue_item_id
+    return m, q
+
+
+def friday(clock=None, seed=3):
+    from tests.fake_ma import PLAYLISTS
+    p = PLAYLISTS[1]
+    return Autoplay([{"uri": p.uri, "name": p.name, "source": "Spotify"}], clock=clock or Clock(),
+                    rng=random.Random(seed))
+
+
+def adds(m):
+    return [c for c in m.calls if c[0] == "play_media"]
+
+
+async def test_top_up_adds_exactly_one_song_to_the_end_when_nothing_is_waiting():
+    import asyncio
+
+    from tests.fake_ma import TV
+    m, _ = house_at_last_song()
+    before = m.titles()
+    assert await friday().top_up(m, TV, asyncio.Lock()) is True
+    assert m.titles()[:-1] == before and m.titles()[-1] in ("Paper Moons", "Tidal Love")
+    assert [c[3] for c in adds(m)] == ["add"]
+
+
+async def test_top_up_does_nothing_while_a_song_is_waiting():
+    import asyncio
+
+    from tests.fake_ma import TV
+    m = ma()                                       # Neon Tide playing, two songs waiting
+    a = friday()
+    assert await a.top_up(m, TV, asyncio.Lock()) is False
+    assert adds(m) == [] and not [c for c in m.calls if c[0] == "get_playlist_tracks"]
+    assert a.ready()                               # no back-off: nothing went wrong
+
+
+async def test_a_second_top_up_while_the_added_song_waits_adds_nothing():
+    import asyncio
+
+    from tests.fake_ma import TV
+    m, _ = house_at_last_song()
+    a, lock = friday(), asyncio.Lock()
+    assert await a.top_up(m, TV, lock) is True
+    for _ in range(3):
+        assert await a.top_up(m, TV, lock) is False
+    assert len(adds(m)) == 1
+
+
+async def test_two_top_ups_at_once_add_one_song():
+    import asyncio
+
+    from tests.fake_ma import TV
+    m, _ = house_at_last_song()
+    a, lock = friday(), asyncio.Lock()
+    results = await asyncio.gather(*(a.top_up(m, TV, lock) for _ in range(3)))
+    assert sorted(results) == [False, False, True] and len(adds(m)) == 1
+
+
+async def test_top_up_waits_for_a_guest_holding_the_lock_and_sees_their_song():
+    import asyncio
+
+    from tests.fake_ma import CATALOGUE, TV
+    m, _ = house_at_last_song()
+    a, lock = friday(), asyncio.Lock()
+    async with lock:                               # a guest's add is under way
+        task = asyncio.ensure_future(a.top_up(m, TV, lock))
+        await asyncio.sleep(0.01)
+        assert not task.done()
+        await m.player_queues.play_media(TV, CATALOGUE[0].uri, option="next")
+    assert await task is False and len(adds(m)) == 1   # only the guest's
+
+
+async def test_a_one_song_list_plays_that_song_again_and_never_piles_it_up():
+    import asyncio
+
+    from tests.fake_ma import CATALOGUE, PLAYLISTS, TV
+    m, _ = house_at_last_song()
+    m.music.playlist_tracks[PLAYLISTS[2].uri] = [CATALOGUE[2]]   # Slow Comet: the song playing
+    a = Autoplay([{"uri": PLAYLISTS[2].uri, "name": "Chill Mix", "source": "YouTube Music"}],
+                 clock=Clock())
+    lock = asyncio.Lock()
+    assert await a.top_up(m, TV, lock) is True
+    assert await a.top_up(m, TV, lock) is False                  # it is waiting now
+    assert m.titles()[-2:] == ["Slow Comet", "Slow Comet"] and len(adds(m)) == 1
+
+
+async def test_the_song_playing_is_not_picked_when_another_can_be():
+    import asyncio
+
+    from tests.fake_ma import CATALOGUE, PLAYLISTS, TV
+    for seed in range(8):
+        m, _ = house_at_last_song()
+        m.music.playlist_tracks[PLAYLISTS[1].uri] = [CATALOGUE[2], CATALOGUE[5]]
+        assert await friday(seed=seed).top_up(m, TV, asyncio.Lock()) is True
+        assert m.titles()[-1] == "Tidal Love"
+
+
+async def test_an_empty_list_does_nothing():
+    import asyncio
+
+    from tests.fake_ma import TV
+    m, _ = house_at_last_song()
+    assert await Autoplay([]).top_up(m, TV, asyncio.Lock()) is False
+    assert m.calls == []
+
+
+async def test_nothing_to_add_backs_off_for_sixty_seconds_then_tries_again():
+    import asyncio
+
+    from tests.fake_ma import PLAYLISTS, TV
+    clock = Clock()
+    m, _ = house_at_last_song()
+    m.music.playlist_tracks.pop(PLAYLISTS[1].uri)             # the playlist can't be read
+    a, lock = friday(clock=clock), asyncio.Lock()
+    assert await a.top_up(m, TV, lock) is False and not a.ready()
+    reads = len(m.calls)
+    clock.t += ap.BACKOFF_SECONDS - 1
+    for _ in range(5):                                        # no retry loop while backing off
+        assert await a.top_up(m, TV, lock) is False
+    assert len(m.calls) == reads
+    m.music.playlist_tracks[PLAYLISTS[1].uri] = list(m.music.playlist_tracks[PLAYLISTS[0].uri])
+    clock.t += 1
+    assert a.ready() and await a.top_up(m, TV, lock) is True
+
+
+async def test_a_refused_add_backs_off_and_never_raises():
+    import asyncio
+
+    from tests.fake_ma import TV
+    clock = Clock()
+    m, _ = house_at_last_song()
+    m.fail.add("play_media")
+    a, lock = friday(clock=clock), asyncio.Lock()
+    assert await a.top_up(m, TV, lock) is False and not a.ready()
+    assert len(adds(m)) == 1
+    clock.t += ap.BACKOFF_SECONDS
+    m.fail.clear()
+    assert await a.top_up(m, TV, lock) is True
+
+
+async def test_music_assistant_failing_to_answer_backs_off_and_never_raises():
+    import asyncio
+
+    from tests.fake_ma import TV
+    m, _ = house_at_last_song()
+    m.fail.add("get_queue_items")
+    a = friday()
+    assert await a.top_up(m, TV, asyncio.Lock()) is False and not a.ready()
+
+
+async def test_adding_a_playlist_ends_the_back_off():
+    import asyncio
+
+    from tests.fake_ma import PLAYLISTS, TV
+    m, _ = house_at_last_song()
+    a = Autoplay([], clock=Clock())
+    a._backoff_until = 10 ** 9
+    assert not a.ready()
+    a.add({"uri": PLAYLISTS[1].uri, "name": "Friday Night", "source": "Spotify"})
+    assert a.ready() and await a.top_up(m, TV, asyncio.Lock()) is True
+
+
+async def test_an_empty_queue_gets_a_song():
+    import asyncio
+
+    from tests.fake_ma import TV
+    m = ma()
+    q = m.player_queues.items[TV]
+    q.items, q.current_id = [], None
+    assert await friday().top_up(m, TV, asyncio.Lock()) is True and len(m.titles()) == 1
+
+
+async def test_a_removed_playlists_song_waiting_stays_in_the_queue():
+    import asyncio
+
+    from tests.fake_ma import PLAYLISTS, TV
+    m, _ = house_at_last_song()
+    a = friday()
+    assert await a.top_up(m, TV, asyncio.Lock()) is True
+    waiting = m.titles()[-1]
+    a.remove(PLAYLISTS[1].uri)
+    assert m.titles()[-1] == waiting and not a.ready()
