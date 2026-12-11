@@ -193,3 +193,136 @@ async def test_a_stored_uri_that_is_not_a_playlist_is_left_out():
     c = client({})
     a = Autoplay([{"uri": "nonsense", "name": "N", "source": "S"}])
     assert await a.pick(c, set()) is None and c.music.calls == []
+
+
+# --- finding playlists -----------------------------------------------------------------------
+LINK_ERROR = "Music Assistant couldn't open that link — try searching for the playlist by name"
+
+
+def ma():
+    from tests.fake_ma import FakeMA
+    return FakeMA.house()
+
+
+def test_is_link():
+    assert ap.is_link("https://open.spotify.com/playlist/x")
+    assert ap.is_link("  spotify://playlist/x  ")
+    assert not ap.is_link("friday night")
+    assert not ap.is_link("spotify:playlist:x")
+
+
+def test_to_uri_rewrites_spotify_and_youtube_playlist_links():
+    sid, yid = "37i9dQZF1DX4dyzvuaRJ0n", "PLx-y_z1"
+    assert ap.to_uri(f"https://open.spotify.com/playlist/{sid}") == f"spotify://playlist/{sid}"
+    assert ap.to_uri(f"https://open.spotify.com/playlist/{sid}?si=abc123&pt=1") == f"spotify://playlist/{sid}"
+    assert ap.to_uri(f"https://open.spotify.com/intl-de/playlist/{sid}") == f"spotify://playlist/{sid}"
+    assert ap.to_uri(f"  https://open.spotify.com/playlist/{sid}/  ") == f"spotify://playlist/{sid}"
+    assert ap.to_uri(f"https://music.youtube.com/playlist?list={yid}&si=t") == f"ytmusic://playlist/{yid}"
+    assert ap.to_uri(f"https://www.youtube.com/playlist?list={yid}") == f"ytmusic://playlist/{yid}"
+
+
+def test_to_uri_leaves_everything_else_alone():
+    for other in ("https://open.spotify.com/album/abc", "https://open.spotify.com/track/abc",
+                  "https://music.youtube.com/watch?v=abc", "https://music.youtube.com/playlist",
+                  "https://example.com/playlist/abc", "spotify://playlist/abc", "tidal://playlist/1"):
+        assert ap.to_uri(other) == other
+
+
+async def test_find_by_name_searches_playlists_only():
+    from music_assistant_models.enums import MediaType
+    m = ma()
+    asked = []
+    real = m.music.search
+
+    async def search(query, media_types=None, limit=12, library_only=False):
+        asked.append((query, media_types, limit))
+        return await real(query, media_types=media_types, limit=limit)
+    m.music.search = search
+    found = await ap.find(m, "  mix ")
+    assert found == [
+        {"uri": "library://playlist/1", "name": "Party Mix", "source": "Library", "count": None},
+        {"uri": "ytmusic://playlist/PLchillmix0001", "name": "Chill Mix", "source": "YouTube Music",
+         "count": None}]
+    assert asked == [("mix", [MediaType.PLAYLIST], 8)]
+
+
+async def test_find_by_name_with_nothing_found_or_nothing_typed():
+    m = ma()
+    assert await ap.find(m, "zzz") == []
+    assert await ap.find(m, "   ") == [] and await ap.find(m, None) == []
+    assert not [c for c in m.calls if c[0] == "search" and c[1].strip() == ""]
+
+
+async def test_a_long_query_is_cut_to_500_characters():
+    m = ma()
+    await ap.find(m, "a" * 900)
+    assert [c[1] for c in m.calls if c[0] == "search"] == ["a" * 500]
+
+
+async def test_a_link_music_assistant_opens_as_typed():
+    from tests.fake_ma import SPOTIFY_LINK
+    m = ma()
+    found = await ap.find(m, f"  {SPOTIFY_LINK}  ")
+    assert found == [{"uri": "spotify://playlist/37i9dQZF1DX4dyzvuaRJ0n", "name": "Friday Night",
+                      "source": "Spotify", "count": None}]
+    assert [c[1] for c in m.calls if c[0] == "get_item_by_uri"] == [SPOTIFY_LINK]
+
+
+async def test_a_link_music_assistant_opens_only_as_a_uri():
+    from tests.fake_ma import YTMUSIC_LINK
+    m = ma()
+    found = await ap.find(m, YTMUSIC_LINK + "&si=tracking")
+    assert [f["name"] for f in found] == ["Chill Mix"]
+    assert [c[1] for c in m.calls if c[0] == "get_item_by_uri"] == [
+        YTMUSIC_LINK + "&si=tracking", "ytmusic://playlist/PLchillmix0001"]
+
+
+async def test_a_link_with_tracking_parameters_is_cleaned():
+    from tests.fake_ma import SPOTIFY_LINK
+    m = ma()
+    found = await ap.find(m, f" {SPOTIFY_LINK}?si=0123abcd ")
+    assert [f["uri"] for f in found] == ["spotify://playlist/37i9dQZF1DX4dyzvuaRJ0n"]
+
+
+async def test_a_music_assistant_uri_is_looked_up_directly():
+    m = ma()
+    assert [f["name"] for f in await ap.find(m, "library://playlist/1")] == ["Party Mix"]
+    assert not [c for c in m.calls if c[0] == "search"]
+
+
+async def test_a_link_that_cannot_be_opened_is_refused_with_the_message():
+    m = ma()
+    for link in ("https://open.spotify.com/playlist/unknown123", "https://example.com/x",
+                 "spotify://playlist/nope"):
+        with pytest.raises(GuestError) as e:
+            await ap.find(m, link)
+        assert str(e.value) == LINK_ERROR
+    assert not [c for c in m.calls if c[0] == "search"]
+
+
+async def test_an_album_or_track_link_is_refused_never_offered():
+    from tests.fake_ma import CATALOGUE
+    m = ma()
+    for uri in ("library://album/1", CATALOGUE[0].uri, "library://artist/1", "library://radio/1"):
+        with pytest.raises(GuestError) as e:
+            await ap.find(m, uri)
+        assert str(e.value) == LINK_ERROR
+
+
+async def test_a_lookup_answering_nothing_is_refused():
+    m = ma()
+    with pytest.raises(GuestError):
+        await ap.find(m, "library://track/999")       # the fake answers None
+
+
+def test_source_names():
+    def pl(provider, domains=()):
+        return NS(provider=provider, provider_mappings=[NS(provider_domain=d) for d in domains])
+    assert ap.source_name(pl("spotify")) == "Spotify"
+    assert ap.source_name(pl("spotify--a1b2c3")) == "Spotify"            # an instance id
+    assert ap.source_name(pl("library", ["library", "tidal"])) == "Tidal"
+    assert ap.source_name(pl("library", ["library"])) == "Library"
+    assert ap.source_name(pl("ytmusic")) == "YouTube Music"
+    assert ap.source_name(pl("filesystem_local")) == "Local files"
+    assert ap.source_name(pl("someservice")) == "someservice"
+    assert ap.source_name(NS()) == ""

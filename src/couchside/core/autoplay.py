@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import logging
 import random
+import re
 import time
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 from couchside.core import library
 from couchside.core.guests import GuestError
@@ -27,6 +29,89 @@ log = logging.getLogger(__name__)
 MAX_PLAYLISTS = MAX_AUTOPLAY_PLAYLISTS
 REFRESH_SECONDS = 1800    # a playlist's songs are read again when older than this
 BACKOFF_SECONDS = 60      # after a top-up that added nothing
+MAX_QUERY = 500           # characters of a search or a pasted link
+FIND_LIMIT = 8            # playlists a search by name offers
+LINK_ERROR = "Music Assistant couldn't open that link — try searching for the playlist by name"
+
+# provider domains as people know them; any other domain is shown as it is
+_SOURCES = {"spotify": "Spotify", "ytmusic": "YouTube Music", "youtube_music": "YouTube Music",
+            "tidal": "Tidal", "deezer": "Deezer", "apple_music": "Apple Music", "qobuz": "Qobuz",
+            "soundcloud": "SoundCloud", "plex": "Plex", "jellyfin": "Jellyfin", "subsonic": "Subsonic",
+            "opensubsonic": "Subsonic", "library": "Library", "builtin": "Music Assistant",
+            "filesystem_local": "Local files", "filesystem_smb": "Network files",
+            "filesystem_nfs": "Network files"}
+_SPOTIFY_PATH = re.compile(r"^/(?:intl-[A-Za-z-]+/)?playlist/([A-Za-z0-9]+)/?$")
+_YT_HOSTS = ("music.youtube.com", "www.youtube.com", "youtube.com", "m.youtube.com")
+_YT_LIST = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def is_link(text: str) -> bool:
+    """A pasted web link or a Music Assistant URI (anything with "://"), not words to search."""
+    return isinstance(text, str) and "://" in text.strip()
+
+
+def to_uri(link: str) -> str:
+    """A Spotify or YouTube playlist web link in Music Assistant's URI form (tracking parameters
+    such as ?si=... dropped); anything else unchanged."""
+    text = link.strip()
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return link
+    host = (parts.hostname or "").lower()
+    if parts.scheme in ("http", "https") and host == "open.spotify.com":
+        m = _SPOTIFY_PATH.match(parts.path)
+        if m:
+            return f"spotify://playlist/{m.group(1)}"
+    if parts.scheme in ("http", "https") and host in _YT_HOSTS and parts.path.rstrip("/") == "/playlist":
+        ids = parse_qs(parts.query).get("list") or []
+        if ids and _YT_LIST.match(ids[0]):
+            return f"ytmusic://playlist/{ids[0]}"
+    return link
+
+
+def source_name(item: Any) -> str:
+    """The service a playlist comes from, for people: its provider's domain (a library playlist
+    names the service it is mapped to), with the well-known ones spelt out."""
+    domains = sorted({d for m in getattr(item, "provider_mappings", None) or []
+                      if isinstance(d := getattr(m, "provider_domain", None), str) and d})
+    provider = getattr(item, "provider", None)
+    domain = (next((d for d in domains if d != "library"), None)
+              or (provider.split("--", 1)[0] if isinstance(provider, str) and provider else None)
+              or (domains[0] if domains else ""))
+    return _SOURCES.get(domain, domain)
+
+
+def _entry(item: Any) -> dict:
+    return {"uri": item.uri, "name": (getattr(item, "name", "") or "")[:200],
+            "source": source_name(item)[:100], "count": None}
+
+
+async def find(client: Any, query: str) -> list[dict]:
+    """Playlists for what an admin typed: a link or URI is opened directly (as typed, then in
+    its URI form); anything else is a playlist-only search. A link that doesn't open as a
+    playlist raises GuestError(LINK_ERROR). `count` is None: MA's playlist carries no size."""
+    text = query.strip()[:MAX_QUERY] if isinstance(query, str) else ""
+    if not text:
+        return []
+    if is_link(text):
+        for candidate in dict.fromkeys((text, to_uri(text))):
+            try:
+                item = await client.music.get_item_by_uri(candidate)
+            except Exception as e:
+                log.info("auto-play: %s didn't open: %s", candidate, e)
+                continue
+            if item is None:
+                continue
+            if library._kind(item) != "playlist" or not getattr(item, "uri", None):
+                break   # an album, a song...: never offered as a playlist
+            return [_entry(item)]
+        raise GuestError(LINK_ERROR)
+    from music_assistant_models.enums import MediaType
+
+    res = await client.music.search(text, media_types=[MediaType.PLAYLIST], limit=FIND_LIMIT)
+    return [_entry(p) for p in (getattr(res, "playlists", None) or [])
+            if library._kind(p) == "playlist" and getattr(p, "uri", None)][:FIND_LIMIT]
 
 
 def _split_playlist_uri(uri: str) -> tuple[str, str] | None:
