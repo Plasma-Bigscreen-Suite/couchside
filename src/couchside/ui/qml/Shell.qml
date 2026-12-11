@@ -19,6 +19,9 @@ FocusScope {
     property var contentData: ({})      // the item a content page shows
     property bool bridgeSearch: false   // Search opened from outside: its results are already loading
     signal raiseRequested()             // bring the window to the front (asked from outside)
+    // Back and Esc as a window shortcut, so Shell works on its own (the tests load it so).
+    // The app's window (App.qml) turns it off: there KDE Bigscreen UI's BackHandler calls goBack.
+    property bool backShortcut: true
 
     // in front: with another app in front nothing animates, listens or ticks (the connection
     // and Sendspin keep going); everything moves again when Couchside comes back
@@ -66,8 +69,8 @@ FocusScope {
     // --- moving between screens ----------------------------------------------------------
     function currentItem() { return screen === "now" ? nowPage : loader.item }
     function overlayOpen() {
-        return pairing.visible || adminCode.visible || exitConfirm.visible || actionSheet.visible
-               || groupEditorOverlay.visible
+        return serverQuestion.visible || pairing.visible || adminCode.visible || exitConfirm.visible
+               || actionSheet.visible || groupEditorOverlay.visible
     }
     function focusScreen() {
         if (overlayOpen()) return
@@ -106,6 +109,7 @@ FocusScope {
         app.closeAdminCode()
     }
     function goBack() {
+        if (serverQuestion.visible) { app.answerServerQuestion(false); return }
         if (pairing.visible) { pairing.dismissedCode = app.pairingCode; return }
         if (adminCode.visible) { app.closeAdminCode(); return }
         if (exitConfirm.visible) { exitConfirm.close(); return }
@@ -183,7 +187,7 @@ FocusScope {
     }
 
     // Back on any remote; media and volume keys work wherever focus is.
-    Shortcut { sequences: ["Back", "Esc"]; onActivated: shell.goBack() }
+    Shortcut { sequences: ["Back", "Esc"]; enabled: shell.backShortcut; onActivated: shell.goBack() }
     Shortcut { sequences: ["Media Play", "Media Pause", "Toggle Media Play/Pause"]; onActivated: app.playPause() }
     Shortcut { sequence: "Media Next"; onActivated: app.next() }
     Shortcut { sequence: "Media Previous"; onActivated: app.previous() }
@@ -293,6 +297,24 @@ FocusScope {
         visible: app.pairingCode !== "" && app.pairingCode !== dismissedCode && shell.screen !== "settings"
         onVisibleChanged: if (visible) forceActiveFocus(); else shell.focusScreen()
     }
+    // Send the Music Assistant token to another address? Over everything, until answered.
+    ServerQuestion {
+        id: serverQuestion
+        u: shell.u
+        z: 270
+        onVisibleChanged: {
+            if (visible) {
+                // a choice that was open behind it is dropped; the codes stay for later
+                exitConfirm.close()
+                actionSheet.close()
+                groupEditorOverlay.close()
+                volumePopup.close()
+                focusDefault()
+            } else if (pairing.visible) pairing.forceActiveFocus()
+            else if (adminCode.visible) adminCode.forceActiveFocus()
+            else shell.focusScreen()
+        }
+    }
     AdminCodeOverlay {
         id: adminCode
         u: shell.u
@@ -311,7 +333,7 @@ FocusScope {
         color: Theme.scrim
         function open() { visible = true; cancelButton.forceActiveFocus() }
         function close() { if (!visible) return; visible = false; shell.focusScreen() }
-        // holds focus and swallows keys, so nothing behind it reacts; Back is a Shortcut
+        // holds focus and swallows keys, so nothing behind it reacts; Back is the window's
         Keys.onPressed: (event) => { event.accepted = true }
         MouseArea { anchors.fill: parent }
         Rectangle {

@@ -98,7 +98,7 @@ from couchside.core.settings import normalize_server_url  # noqa: E402
 def test_normalize_server_url():
     assert normalize_server_url("") is None
     assert normalize_server_url("  ") is None
-    assert normalize_server_url("192.168.30.3") == "http://192.168.30.3:8095"
+    assert normalize_server_url("192.0.2.3") == "http://192.0.2.3:8095"
     assert normalize_server_url("http://mass.local/") == "http://mass.local:8095"
     assert normalize_server_url("http://h:9000") == "http://h:9000"
     assert normalize_server_url("https://ma.example.com") == "https://ma.example.com"
@@ -238,3 +238,9 @@ def test_malformed_autoplay_playlists_are_dropped_on_load(tmp_path):
     many = [{"uri": f"x://playlist/{n}", "name": "a", "source": "b"} for n in range(15)]
     p.write_text(json.dumps({"autoplay_playlists": many}))
     assert load_settings(p).autoplay_playlists == many[:10]
+
+
+def test_an_auto_play_list_that_is_not_a_list_is_empty():
+    from couchside.core.settings import clean_playlists
+    for bad in (None, "spotify://playlist/x", {"uri": "spotify://playlist/x"}, 7):
+        assert clean_playlists(bad) == []

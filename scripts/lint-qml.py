@@ -6,8 +6,9 @@
 - Theme.qml's "not declared as singleton in qmldir": qmllint says that only when it lints
   Theme.qml on its own; the qmldir does declare it.
 
-Main.qml is skipped: it's a thin Kirigami window around Shell.qml, and Kirigami isn't part
-of the PySide6 wheel. The whole UI lives in Shell.qml and below, which is linted.
+App.qml is skipped: it's a thin Kirigami window around Shell.qml, and neither Kirigami nor
+KDE Bigscreen UI is part of the PySide6 wheel. The whole UI lives in Shell.qml and below, and
+Main.qml (which loads App.qml) uses Qt Quick only; both are linted.
 
 Run: python scripts/lint-qml.py   (exit status 1 when something is wrong)
 """
@@ -21,7 +22,7 @@ import tempfile
 from pathlib import Path
 
 QML = Path(__file__).resolve().parents[1] / "src/couchside/ui/qml"
-SKIP = {"Main.qml"}
+SKIP = {"App.qml"}
 
 
 def qmllint() -> list[str]:

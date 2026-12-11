@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Controls as QQC2
 import "typing.js" as Typing
 
 // Search, with recently played and recently added while the box is empty. Rows of cover
@@ -130,8 +129,9 @@ FocusScope {
                 size: 44 * page.u
                 color: Theme.textDim
             }
-            QQC2.TextField {
+            TvTextField {
                 id: field
+                accessibleName: "Search music"
                 anchors { left: glass.right; right: parent.right; verticalCenter: parent.verticalCenter
                           leftMargin: 20 * page.u; rightMargin: 28 * page.u }
                 focus: false
@@ -145,12 +145,6 @@ FocusScope {
                 inputMethodHints: Qt.ImhNoPredictiveText
                 background: Item {}
                 onTextEdited: debounce.restart()
-                // typing on a real keyboard: keep Bigscreen's on-screen keyboard out of the way
-                Keys.onPressed: (event) => { if (Typing.typed(event)) Typing.hideKeyboard() }
-                // A TextField passes Enter on to its parent after `accepted`, and the search box
-                // would take it as "start typing" again: finish here and keep the key.
-                Keys.onReturnPressed: (event) => { accepted(); event.accepted = true }
-                Keys.onEnterPressed: (event) => { accepted(); event.accepted = true }
                 onAccepted: { debounce.stop(); app.search(text); page.toResults() }
             }
         }

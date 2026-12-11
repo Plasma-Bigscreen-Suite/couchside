@@ -19,7 +19,7 @@
 - No WebEngine, no new Python dependencies.
 - Visualizer: draw at no more than 1280×720 scaled up, at most 30 fps, timer stopped when the screen is not in front or the app is not active. No per-frame full-screen blur.
 - The audio stream is open only while something on screen uses it and music plays.
-- Run tests with `.venv/bin/python -m pytest -q` (396 pass before this work). Kirigami is not installed on the dev Mac: anything importing `org.kde.kirigami` is checked on the TV with `scripts/dev-deploy.sh --run` (`mediac@192.168.30.153`).
+- Run tests with `.venv/bin/python -m pytest -q` (396 pass before this work). Kirigami is not installed on the dev Mac: anything importing `org.kde.kirigami` is checked on the TV with `scripts/dev-deploy.sh --run` (`tv@tv.example`).
 - Commit messages and PR text never mention Claude or Claude Code; no co-author trailer.
 - The old UI is tagged `pre-jukebox-ui` (commit `ff3f763`).
 
@@ -265,7 +265,7 @@ Screen: a `Canvas` 1280×720 scaled to fill, repainted by a 33 ms `Timer` that r
 
 - [ ] **Step 1: Failing test** `test_viz_js.py`: load `viz.js` in a `QJSEngine` with a fake `ctx` that counts calls; `frame(0.5, 1, 2, null).beat == 2` and `.level == min(1.4, 2*0.8)`; each of `radial`, `flow`, `bars` runs with 64 bars and with all-zero input without throwing and calls `fill` or `stroke` at least once; `radial` adds a ring when beat crosses 0.55 upward and none while it stays above.
 - [ ] **Step 2:** Run; expect failure. **Step 3:** Implement. **Step 4:** Suite passes.
-- [ ] **Step 5:** Deploy; with music playing check all four modes, intensity, source list (switch to the microphone and back), auto-hide, Back. Measure: `ssh mediac@192.168.30.153 'top -b -n 3 -d 2 | grep -i -E "python|couchside"'` on each mode; record the numbers in the commit body. If a mode holds more than about half a core, lower its canvas size before moving on.
+- [ ] **Step 5:** Deploy; with music playing check all four modes, intensity, source list (switch to the microphone and back), auto-hide, Back. Measure: `ssh tv@tv.example 'top -b -n 3 -d 2 | grep -i -E "python|couchside"'` on each mode; record the numbers in the commit body. If a mode holds more than about half a core, lower its canvas size before moving on.
 - [ ] **Step 6:** Commit `feat: Visualizer tab with Radial, Flow, Bars and Party; beat source and intensity`.
 
 ### Task 10: Speakers, Guests, Settings, overlays

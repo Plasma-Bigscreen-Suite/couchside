@@ -34,6 +34,26 @@ modules:
 
   - python-deps.json
 
+  # KDE Bigscreen UI (org.kde.bigscreen.ui), for its BackHandler only: App.qml takes Back, Esc
+  # and the mouse's Back button from it. A copy installed on the TV does not reach into the
+  # sandbox, so it is built here against the runtime's Qt (QML goes to /app/lib/qml); it uses
+  # Qt-private symbols, so it is rebuilt in the same change that moves runtime-version and
+  # base-version. The commit is a copy of the suite's pin, not a pin of its own: the pin is
+  # [libraries.bigscreen-ui] in plasma-bigscreen-suite's versions.toml
+  # (Plasma-Bigscreen-Suite/plasma-bigscreen-suite#29); keep this equal to it and move both
+  # together. LGPL-2.0-or-later; its licence texts are installed with it.
+  - name: bigscreen-ui
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DBUILD_TESTING=OFF
+    post-install:
+      - install -Dm644 -t ${FLATPAK_DEST}/share/licenses/${FLATPAK_ID}/bigscreen-ui LICENSES/*.txt
+    sources:
+      - type: git
+        url: https://invent.kde.org/libraries/bigscreen-ui.git
+        commit: ef7d939b8de6485ae2a64a7bce21182cd7991df6
+
   - name: couchside
     buildsystem: simple
     build-commands:

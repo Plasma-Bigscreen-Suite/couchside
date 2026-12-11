@@ -22,10 +22,13 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# PySide6-Essentials only for the controller tests; the app uses the Flatpak/system PySide6.
-test = ["pytest>=8", "pytest-asyncio>=1.0", "PySide6-Essentials>=6.8"]
+# PySide6-Essentials only for the tests and qmllint; the app uses the Flatpak's PySide6
+# (io.qt.PySide.BaseApp). Kept to the Qt minor the Flatpak ships (runtime-version and
+# base-version in flatpak/io.github.shreyasajj.Couchside.yml), so the tests run the Qt the TVs
+# run; move it together with them (and the KDE Bigscreen UI module built for them).
+test = ["pytest>=8", "pytest-asyncio>=1.0", "PySide6-Essentials>=6.11.3,<6.12"]
 # ruff is pinned so a new ruff release can't start failing CI on its own
-lint = ["ruff==0.17.5", "PySide6-Essentials>=6.8"]
+lint = ["ruff==0.17.5", "PySide6-Essentials>=6.11.3,<6.12"]
 
 [project.scripts]
 couchside = "couchside.ui.app:main"

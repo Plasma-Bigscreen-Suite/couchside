@@ -9,11 +9,12 @@ from couchside.core.lyrics import (
     parse_lrc,
 )
 
-LRC = "[00:15.14] I will shelter you\n[00:18.36] For days\n"
+LRC = "[00:15.14] Alas, my love, you do me wrong\n[00:18.36] To cast me off\n"
 
 
 def test_parse_basic():
-    assert parse_lrc(LRC) == [LyricLine(15.14, "I will shelter you"), LyricLine(18.36, "For days")]
+    assert parse_lrc(LRC) == [LyricLine(15.14, "Alas, my love, you do me wrong"),
+                              LyricLine(18.36, "To cast me off")]
 
 
 def test_parse_multiple_tags_one_line():
@@ -56,16 +57,16 @@ def test_index_between_lines():
 
 
 def test_first_artist():
-    assert first_artist("Martin Garrix/Saksham/Scott Quinn") == "Martin Garrix"
+    assert first_artist("Scott Joplin/Joseph Lamb/James Scott") == "Scott Joplin"
     assert first_artist("A, B & C") == "A"
-    assert first_artist("Koe Wetzel feat. Ella Langley") == "Koe Wetzel"
-    assert first_artist("Disclosure x Sam Smith") == "Disclosure"
-    assert first_artist("Simon & Garfunkel") == "Simon"
+    assert first_artist("Johann Strauss II feat. Josef Strauss") == "Johann Strauss II"
+    assert first_artist("Brahms x Joachim") == "Brahms"
+    assert first_artist("Gilbert & Sullivan") == "Gilbert"
     assert first_artist("") == ""
 
 
-INFO = TrackInfo(key="k1", title="Ain't Letting You Down", artist="Martin Garrix/Saksham",
-                 album="Ain't Letting You Down", duration=261, uri="library://track/22")
+INFO = TrackInfo(key="k1", title="The Entertainer", artist="Scott Joplin/Joseph Lamb",
+                 album="The Entertainer", duration=261, uri="library://track/22")
 
 
 class Http:
@@ -92,9 +93,9 @@ async def test_ma_lyrics_win():
 async def test_lrclib_get_used_with_first_artist():
     http = Http({"get": (200, {"syncedLyrics": LRC, "instrumental": False})})
     lines = await LyricsFetcher(http).get(INFO)
-    assert lines[0].text == "I will shelter you"
+    assert lines[0].text == "Alas, my love, you do me wrong"
     name, params = http.calls[0]
-    assert name == "get" and params["artist_name"] == "Martin Garrix" and params["duration"] == 261
+    assert name == "get" and params["artist_name"] == "Scott Joplin" and params["duration"] == 261
 
 
 async def test_falls_back_to_search_by_duration():
@@ -145,7 +146,7 @@ async def test_transient_failure_not_cached():
     f = LyricsFetcher(flaky)
     assert await f.get(INFO) is None
     flaky.routes = {"get": (200, {"syncedLyrics": LRC})}
-    assert (await f.get(INFO))[0].text == "I will shelter you"
+    assert (await f.get(INFO))[0].text == "Alas, my love, you do me wrong"
 
 
 async def test_server_error_not_cached():
@@ -170,7 +171,7 @@ async def test_slow_ma_step_does_not_block_lrclib():
         await asyncio.sleep(5)
     http = Http({"get": (200, {"syncedLyrics": LRC})})
     f = LyricsFetcher(http, ma_lookup=ma_hangs, ma_timeout=0.05, timeout=1.0)
-    assert (await f.get(INFO))[0].text == "I will shelter you"
+    assert (await f.get(INFO))[0].text == "Alas, my love, you do me wrong"
 
 
 async def test_total_wait_is_bounded():
@@ -225,7 +226,7 @@ async def test_concurrent_lookups_share_one_request():
     await asyncio.sleep(0.01)
     gate.set()
     ra, rb = await a, await b
-    assert ra == rb and ra[0].text == "I will shelter you"
+    assert ra == rb and ra[0].text == "Alas, my love, you do me wrong"
     assert len(calls) == 1
 
 

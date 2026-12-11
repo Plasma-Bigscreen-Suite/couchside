@@ -517,3 +517,30 @@ async def test_a_removed_playlists_song_waiting_stays_in_the_queue():
     waiting = m.titles()[-1]
     a.remove(PLAYLISTS[1].uri)
     assert m.titles()[-1] == waiting and not a.ready()
+
+
+# --- the edges ------------------------------------------------------------------------------------
+def test_a_link_that_cannot_be_parsed_is_left_alone():
+    assert ap.to_uri("http://[not-an-address/playlist/1") == "http://[not-an-address/playlist/1"
+
+
+def test_adding_something_that_is_not_a_playlist_entry_is_refused():
+    a = Autoplay([])
+    for bad in ({}, {"uri": "", "name": "x", "source": "y"}, {"uri": 5}):
+        with pytest.raises(GuestError, match="Bad request"):
+            a.add(bad)
+    assert a.playlists == []
+
+
+async def test_a_top_up_waiting_for_the_lock_gives_up_when_the_list_is_emptied_meanwhile():
+    import asyncio
+
+    from tests.fake_ma import PLAYLISTS, TV
+    m, _ = house_at_last_song()
+    a, lock = friday(), asyncio.Lock()
+    await lock.acquire()                     # a guest's add is in progress
+    waiting = asyncio.ensure_future(a.top_up(m, TV, lock))
+    await asyncio.sleep(0)
+    a.remove(PLAYLISTS[1].uri)               # an admin takes the playlist off the list
+    lock.release()
+    assert await waiting is False and adds(m) == []

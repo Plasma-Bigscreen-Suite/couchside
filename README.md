@@ -39,7 +39,14 @@ On first launch Couchside:
    access tokens** and create a token.
 2. On the TV, enter it on the Connect page (OK opens the on-screen keyboard).
    Leave **Server address** empty to find the server automatically (mDNS), or type
-   an address such as `192.168.30.3` (`http://` and port `8095` are added).
+   an address such as `192.0.2.3` (`http://` and port `8095` are added).
+
+The token is bound to the address of the server it was used with. If that server stops
+answering and discovery finds Music Assistant at another address, Couchside does not send
+the token there on its own: it asks on screen, naming both addresses. **Use this address**
+moves the token to the new address; **Not now** (or Back) sends nothing and is not asked
+again for that address until the app restarts. A typed **Server address** always wins and
+takes the token with it. Installs from before this ask once, about the first server found.
 
 If Music Assistant asks to pair the TV, the pairing code is shown in large text
 on screen. Enter it in Music Assistant.
@@ -50,6 +57,7 @@ Settings live in the Flatpak's sandbox:
 |------|-------|
 | App settings | `~/.var/app/io.github.shreyasajj.Couchside/config/couchside/settings.json` |
 | MA token (0600) | `~/.var/app/io.github.shreyasajj.Couchside/config/couchside/token` |
+| The token's server address (0600) | `~/.var/app/io.github.shreyasajj.Couchside/config/couchside/token_server.json` |
 | Sendspin settings + identity | `~/.var/app/io.github.shreyasajj.Couchside/config/sendspin/` |
 | Sendspin log | `~/.var/app/io.github.shreyasajj.Couchside/.local/state/couchside/sendspin.log` |
 | Login autostart | `~/.config/autostart/io.github.shreyasajj.Couchside.desktop` (created by the Background portal) |
@@ -324,13 +332,19 @@ mockup the look follows is in `docs/design/`.
   - `tests/integration/test_app.py`: the `couchside` command itself as a process of its own
     (one instance at a time, a whole run from start to quit); the coverage of such processes
     counts too (`[tool.coverage.run] patch` in `pyproject.toml`).
+  - `tests/real_library/back_keys.py`: Back, Esc and the mouse's Back button through the real
+    window (`App.qml`) and KDE Bigscreen UI's `BackHandler`, and the message `Main.qml` shows when
+    the library is missing or doesn't fit. The PyPI wheel can't load Kirigami or the library (two
+    Qt builds in one process), so this runs inside the built Flatpak
+    (`tests/integration/test_flatpak.py`), or by hand where PySide6 and the library come from the
+    same Qt: `python3 tests/real_library/back_keys.py`.
 - **Lint** (CI's lint job; a pull request can't merge while it fails):
   `.venv/bin/pip install -e '.[lint]'`, then `ruff check src tests flatpak scripts`
   (`--fix` repairs what it can), `python scripts/lint-qml.py` (qmllint on every screen) and
   `shellcheck scripts/*.sh`. The rules are in `pyproject.toml` under `[tool.ruff]`, each
   one left out with its reason.
 - **On the TV:** `scripts/dev-deploy.sh --run` syncs this checkout to the TV over
-  SSH (`COUCHSIDE_TV`, default `mediac@192.168.30.153`), rebuilds the Flatpak
+  SSH (`COUCHSIDE_TV`, default `tv@tv.example`), rebuilds the Flatpak
   (only the app module rebuilds) and starts it on screen.
 - **Python deps** for the Flatpak: `flatpak/requirements.in` lists what Couchside uses
   directly; `flatpak/requirements.txt` is the full pinned tree compiled from it with
@@ -414,10 +428,15 @@ player selection), `src/couchside/sendspin` (bundled player helpers),
   FFT of 1024 samples 21 times a second takes ~20 µs each. What cost CPU was QML: 60 fps
   animations redrew the whole 4K screen; the pulse is now computed in Python in 0.05 steps
   at most 20 times a second and QML just shows it.
-- **Remote keys.** Kirigami's PageRow binds `StandardKey.Back` (the remote's Back key);
-  with a second shortcut on the same key Qt rotates presses between them, so Couchside
-  disables Kirigami's. A Python application-wide event filter crashed PySide (6.11) on
-  the TV, so that route is not used.
+- **Remote keys.** Back, Esc and the mouse's Back button come from KDE Bigscreen UI's
+  `BackHandler` (`org.kde.bigscreen.ui`, built into the Flatpak from the commit the suite pins),
+  attached to the window in `App.qml`: wherever focus is, it runs `Shell.goBack()` once per
+  press, and a held key acts once. `Shell.qml` keeps its own Back shortcut for when it runs on
+  its own (the tests); `App.qml` turns it off. Kirigami's PageRow binds `StandardKey.Back` (the
+  remote's Back key) too; a shortcut on that key would take it first, so Couchside disables
+  Kirigami's. `Main.qml` uses Qt Quick only: if the window can't be loaded, it says what is
+  missing instead of showing nothing. A Python application-wide event filter crashed PySide
+  (6.11) on the TV, so that route is not used.
 - **Translation APIs.** Google: `translate.googleapis.com/translate_a/single?client=gtx`
   (unofficial). DeepL: `POST /v2/translate` on `api-free.deepl.com` for keys ending in
   `:fx`, `api.deepl.com` otherwise. LibreTranslate: `POST <url>/translate` with a list `q`.
@@ -452,3 +471,11 @@ the separately supervised Sendspin process alone.
 Local IPC trusts the logged-in Unix user. This endpoint has no remote JavaScript,
 shell, URL navigation, token access or playback commands. Network access goes
 through Bigscreen Bridge's authenticated API.
+
+### Shared TV text editing
+
+Settings and search use the same TvTextField, based on Qt Quick Controls TextField. It supplies
+stable accessible labels and one shared policy for physical-keyboard input and consuming Enter
+exactly once; each page retains its own navigation, validation and save/search action. Existing
+password echo modes and sensitive-data hints remain in place. This removes repeated editor key
+handlers without introducing a new toolkit or changing Music Assistant, Sendspin or settings.
