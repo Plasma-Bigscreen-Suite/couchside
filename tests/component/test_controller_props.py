@@ -1104,6 +1104,25 @@ async def test_forced_check_that_never_answers_gives_up(ctl, forced, monkeypatch
     assert ctl.updateState == "current" and ctl.toast == "The update check didn't answer — try again later"
 
 
+async def test_forced_check_given_up_on_while_reading_the_feed_does_not_ask_flatpak(ctl, forced, monkeypatch):
+    import couchside.ui.controller as c
+    monkeypatch.setattr(c, "FORCE_CHECK_TIMEOUT", 0.1)
+
+    async def slow(_http, url):
+        await asyncio.sleep(0.3)
+        return "0.7.3"
+    monkeypatch.setattr(c.updates, "latest_app_version", slow)
+    up = FakeUpdater(replies=[_nothing_new()])
+    await ctl.start_update_monitor(up)
+    ctl.forceUpdate()
+    await asyncio.sleep(0.2)
+    assert ctl.updateState == "current"
+    assert ctl.toast == "The update check didn't answer — try again later"
+    await asyncio.sleep(0.3)                 # the feed answers after the check was given up on
+    assert up.updates == 0
+    assert ctl.updateState == "current" and ctl.toast == "The update check didn't answer — try again later"
+
+
 async def test_forced_check_that_answers_is_not_timed_out(ctl, forced, monkeypatch):
     import couchside.ui.controller as c
     from couchside.core.flatpak_portal import Progress
