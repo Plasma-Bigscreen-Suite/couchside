@@ -1,9 +1,12 @@
-"""The guest Wi-Fi portal check's logic: settings, who the client is, what an answer means, and
-the remembered passes. No network here (tests/component/test_guest_portal_server.py has that)."""
+"""The guest Wi-Fi portal check's logic: settings, who the client is, the lookup request, what an
+answer means, and the remembered passes. No network here (tests/component/test_guest_portal_server.py
+has that)."""
 
 import asyncio
 import ipaddress
+import json
 from types import SimpleNamespace as NS
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 
@@ -12,32 +15,45 @@ from couchside.core.guest_portal import Answer, PortalGate, Verdict
 from couchside.core.settings import AppSettings, load_settings, save_settings
 
 PROXY = gp.parse_networks("192.0.2.10, 10.9.0.0/16, 2001:db8:ffff::/48")
+TOKEN = "lookup-token-0123456789abcdefghijklmnop"
 
 
 # --- settings ------------------------------------------------------------------------------
-def test_defaults_are_off_with_the_documented_urls():
+def test_defaults_are_off_with_the_documented_url():
     st = AppSettings()
     assert st.guest_portal_enabled is False
     assert st.guest_portal_url == gp.DEFAULT_URL == "http://guest-wifi-portal:8080"
-    assert st.guest_portal_access == "standard" and st.guest_portal_timeout == 3
-    assert st.guest_trusted_proxies == ""
-    assert gp.config_from_settings(st) is None                  # off: nothing to ask
-    assert gp.verify_url(gp.DEFAULT_URL, "standard") == \
-        "http://guest-wifi-portal:8080/auth/verify?required_access=standard"
-    assert gp.verify_url(gp.DEFAULT_URL, "elevated") == \
-        "http://guest-wifi-portal:8080/auth/verify?required_access=elevated"
+    assert st.guest_portal_timeout == 3 and st.guest_trusted_proxies == ""
+    assert gp.config_from_settings(st, TOKEN) is None          # off: nothing to ask
+    assert gp.config_from_settings(st, None) is None           # and no token needed
+    assert gp.LOOKUP_PATH == "/auth/lookup"
+    assert gp.lookup_url(gp.DEFAULT_URL, "10.0.20.5") == \
+        "http://guest-wifi-portal:8080/auth/lookup?ip=10.0.20.5"
+
+
+def test_lookup_url_encodes_an_ipv6_address():
+    url = gp.lookup_url("http://[2001:db8::1]:8080", "2001:DB8:20::5")
+    assert url == "http://[2001:db8::1]:8080/auth/lookup?ip=2001%3Adb8%3A20%3A%3A5"
+    u = urlsplit(url)
+    assert u.path == "/auth/lookup" and parse_qsl(u.query, strict_parsing=True) == [("ip", "2001:db8:20::5")]
+    assert gp.lookup_url(gp.DEFAULT_URL, "::ffff:10.0.20.5").endswith("?ip=10.0.20.5")
+
+
+@pytest.mark.parametrize("bad", ["", "portal.example", "10.0.20.5&ip=10.0.20.6", "10.0.20.5:80",
+                                 "[2001:db8::5]", "10.0.20.5 ", None, 5])
+def test_lookup_url_takes_only_an_address(bad):
+    with pytest.raises(ValueError):
+        gp.lookup_url(gp.DEFAULT_URL, bad)
 
 
 def test_settings_round_trip(tmp_path):
     path = tmp_path / "settings.json"
     st = AppSettings(guest_portal_enabled=True, guest_portal_url="https://portal.example:8443",
-                     guest_portal_access="elevated", guest_portal_timeout=5,
-                     guest_trusted_proxies="192.0.2.10")
+                     guest_portal_timeout=5, guest_trusted_proxies="192.0.2.10")
     save_settings(st, path)
     back = load_settings(path)
-    assert (back.guest_portal_enabled, back.guest_portal_url, back.guest_portal_access,
-            back.guest_portal_timeout, back.guest_trusted_proxies) == \
-        (True, "https://portal.example:8443", "elevated", 5, "192.0.2.10")
+    assert (back.guest_portal_enabled, back.guest_portal_url, back.guest_portal_timeout,
+            back.guest_trusted_proxies) == (True, "https://portal.example:8443", 5, "192.0.2.10")
 
 
 @pytest.mark.parametrize("typed,url", [
@@ -54,7 +70,7 @@ def test_portal_url_normalised(typed, url):
 @pytest.mark.parametrize("bad,why", [
     ("ftp://portal.example", "http"), ("file:///etc/passwd", "http"),
     ("http://user:pw@portal.example", "user name"), ("http://user@portal.example", "user name"),
-    ("http://portal.example/auth/verify", "no path"), ("http://portal.example?x=1", "no path"),
+    ("http://portal.example/auth/lookup", "no path"), ("http://portal.example?x=1", "no path"),
     ("http://portal.example#frag", "no path"), ("http://portal.example?", "no path"),
     ("http://portal example", "spaces"), ("http://portal.example:99999", "valid URL"),
     ("http://:8080", "host name"), ("http://portal\x00.example", "spaces"),
@@ -62,11 +78,6 @@ def test_portal_url_normalised(typed, url):
 def test_portal_url_refused(bad, why):
     with pytest.raises(ValueError, match=why):
         gp.normalize_url(bad)
-
-
-def test_verify_url_takes_only_the_two_levels():
-    with pytest.raises(ValueError):
-        gp.verify_url(gp.DEFAULT_URL, "admin")
 
 
 @pytest.mark.parametrize("value", [1, 3, 10])
@@ -95,24 +106,41 @@ def test_trusted_proxies_refused(bad, why):
 
 def config_settings(**kw):
     base = {"guest_portal_enabled": True, "guest_portal_url": "portal.example:8080",
-            "guest_portal_access": "elevated", "guest_portal_timeout": 2,
-            "guest_trusted_proxies": "192.0.2.10"}
+            "guest_portal_timeout": 2, "guest_trusted_proxies": "192.0.2.10"}
     return NS(**{**base, **kw})
 
 
 def test_config_from_settings():
-    cfg = gp.config_from_settings(config_settings())
-    assert cfg.url == "http://portal.example:8080/auth/verify?required_access=elevated"
+    cfg = gp.config_from_settings(config_settings(), TOKEN)
+    assert cfg.base_url == "http://portal.example:8080" and cfg.token == TOKEN
+    assert cfg.url_for("10.0.20.5") == "http://portal.example:8080/auth/lookup?ip=10.0.20.5"
     assert cfg.timeout == 2.0 and cfg.trusted_proxies == (ipaddress.ip_network("192.0.2.10/32"),)
-    assert gp.config_from_settings(config_settings(guest_portal_url="", guest_trusted_proxies="")).url \
-        == "http://guest-wifi-portal:8080/auth/verify?required_access=elevated"
+    cfg = gp.config_from_settings(config_settings(guest_portal_url="", guest_trusted_proxies=""),
+                                  f"  {TOKEN}\n")
+    assert cfg.base_url == gp.DEFAULT_URL and cfg.token == TOKEN and cfg.trusted_proxies == ()
 
 
-@pytest.mark.parametrize("bad", [{"guest_portal_access": "admin"}, {"guest_portal_timeout": 60},
-                                 {"guest_portal_url": "ftp://x"}, {"guest_trusted_proxies": "nope"}])
+@pytest.mark.parametrize("token", [None, "", "   \n"])
+def test_check_on_without_a_token_does_not_validate(token):
+    with pytest.raises(ValueError, match="token"):
+        gp.config_from_settings(config_settings(), token)
+
+
+def test_the_token_never_shows_in_the_config_or_its_errors():
+    cfg = gp.config_from_settings(config_settings(), TOKEN)
+    assert TOKEN not in repr(cfg) and TOKEN not in str(cfg)
+    for bad in ({"guest_portal_timeout": 60}, {"guest_portal_url": "ftp://x"},
+                {"guest_trusted_proxies": "nope"}):
+        with pytest.raises(ValueError) as e:
+            gp.config_from_settings(config_settings(**bad), TOKEN)
+        assert TOKEN not in str(e.value) and TOKEN not in repr(e.value)
+
+
+@pytest.mark.parametrize("bad", [{"guest_portal_timeout": 60}, {"guest_portal_url": "ftp://x"},
+                                 {"guest_trusted_proxies": "nope"}])
 def test_hand_edited_bad_settings_do_not_validate(bad):
     with pytest.raises(ValueError):
-        gp.config_from_settings(config_settings(**bad))
+        gp.config_from_settings(config_settings(**bad), TOKEN)
 
 
 # --- who the client is -----------------------------------------------------------------------
@@ -157,21 +185,219 @@ def test_parse_address_only_takes_text():
 
 
 # --- what an answer means --------------------------------------------------------------------
-@pytest.mark.parametrize("status,statement,verdict", [
-    (200, "standard", Verdict.ALLOWED), (200, "elevated", Verdict.ALLOWED),
-    (200, "outside-untrusted-networks", Verdict.ALLOWED),
-    (200, None, Verdict.UNAVAILABLE),               # some other web server said 200
-    (200, "admin", Verdict.UNAVAILABLE),
-    (403, None, Verdict.DENIED), (403, "standard", Verdict.DENIED),
-    (400, None, Verdict.UNAVAILABLE), (401, None, Verdict.UNAVAILABLE), (404, None, Verdict.UNAVAILABLE),
-    (500, None, Verdict.UNAVAILABLE), (502, None, Verdict.UNAVAILABLE), (503, None, Verdict.UNAVAILABLE),
-    (301, None, Verdict.UNAVAILABLE), (302, None, Verdict.UNAVAILABLE), (307, None, Verdict.UNAVAILABLE),
-    (204, None, Verdict.UNAVAILABLE),
+def body(obj) -> bytes:
+    return json.dumps(obj).encode()
+
+
+@pytest.mark.parametrize("access", ["standard", "elevated", "outside-untrusted-networks"])
+def test_allowed_answers_carry_the_level(access):
+    answer = gp.read_answer(200, body({"allowed": True, "access": access, "name": None}))
+    assert answer == Answer(Verdict.ALLOWED, access, None)
+    assert answer.elevated is (access == "elevated")
+
+
+def test_a_refusal_is_a_denial():
+    answer = gp.read_answer(200, b'{"allowed": false}')
+    assert answer is gp.DENIED and answer.verdict is Verdict.DENIED and not answer.elevated
+    assert gp.read_answer(200, b' {"allowed":false}\n') is gp.DENIED
+
+
+@pytest.mark.parametrize("status", [201, 204, 301, 302, 307, 400, 401, 403, 404, 429, 500, 502, 503])
+def test_every_other_status_is_unavailable_whatever_the_body(status):
+    for b in (body({"allowed": True, "access": "elevated", "name": "Maya"}), b'{"allowed": false}', b""):
+        answer = gp.read_answer(status, b)
+        assert answer is gp.UNAVAILABLE and not answer.elevated
+
+
+BAD_BODIES = [
+    b"", b"ok", b"[]", b'"ok"', b"null", b"true", b"1", b"{}", b"\xff\xfe{}",
+    b'{"allowed": true, "access": "elevated", "name": null',            # cut short
+    body({"allowed": "true", "access": "elevated", "name": None}),
+    body({"allowed": 1, "access": "elevated", "name": None}),
+    body({"allowed": None}), body({"allowed": "false"}), body({"allowed": 0}),
+    body({"allowed": True}),                                             # no level
+    body({"allowed": True, "name": None}),
+    body({"allowed": True, "access": "elevated"}),                       # no name key
+    body({"allowed": True, "access": "admin", "name": None}),            # unknown level
+    body({"allowed": True, "access": "Elevated", "name": None}),
+    body({"allowed": True, "access": "elevated ", "name": None}),
+    body({"allowed": True, "access": None, "name": None}),
+    body({"allowed": True, "access": ["elevated"], "name": None}),
+    body({"allowed": True, "access": "elevated", "name": 5}),            # name a number
+    body({"allowed": True, "access": "elevated", "name": True}),
+    body({"allowed": True, "access": "elevated", "name": ["Maya"]}),
+    body({"allowed": True, "access": "elevated", "name": {"first": "Maya"}}),
+    body({"allowed": True, "access": "elevated", "name": None, "admin": True}),   # not exactly the shape
+    body({"allowed": False, "access": "elevated"}),
+    body({"allowed": False, "reason": "revoked"}),
+    b'{"allowed": false, "allowed": true, "access": "elevated", "name": null}',  # a key twice
+    b'{"allowed": true, "access": "elevated", "access": "standard", "name": null}',
+    body({"allowed": True, "access": "elevated", "name": "x" * 2_000_000}),  # 2 MB
+    body({"allowed": True, "access": "elevated", "name": None}) + b" " * 5000,
+]
+
+
+@pytest.mark.parametrize("raw", BAD_BODIES)
+def test_a_body_of_the_wrong_shape_is_unavailable_never_a_pass(raw):
+    answer = gp.read_answer(200, raw)
+    assert answer is gp.UNAVAILABLE and not answer.elevated and answer.guest_name is None
+
+
+def test_the_body_limit():
+    exact = body({"allowed": True, "access": "elevated", "name": None})
+    padded = exact + b" " * (gp.MAX_ANSWER - len(exact))
+    assert len(padded) == gp.MAX_ANSWER == 4096
+    assert gp.read_answer(200, padded).elevated
+    assert gp.read_answer(200, padded + b" ") is gp.UNAVAILABLE
+
+
+# --- the guest's name from the portal ---------------------------------------------------------
+@pytest.mark.parametrize("given,name", [
+    ("Maya Chen", "Maya Chen"),
+    ("maya", "maya"),
+    ("Zoë 🎉", "Zoë 🎉"),                                                 # UTF-8, an emoji
+    ("Zoe\u0308", "Zoë"),                                                # combined to one character
+    ("\u202enehC ayaM", "nehC ayaM"),                                    # a bidi override is dropped
+    ("\u2066Maya\u2069\u200b", "Maya"),                                  # isolates, zero-width space
+    ("Maya\x07\x1b[31m\x00", "Maya[31m"),                                # control characters dropped
+    ("  Maya\n\r\tChen\xa0\u2028x ", "Maya Chen x"),                     # breaks and odd spaces: one space
+    ("<img src=x>", "<img src=x>"),                                     # plain text, shown as such
+    ("<img src=x onerror=alert(1)>", "<img src=x"),                     # cut at a word
+    ("Maximilian Alexander Habsburg", "Maximilian Alexander"),
+    ("Maximilian Alexander von Habsburg", "Maximilian Alexander von"),  # ends on a word
+    ("A" * 30, "A" * 24),                                               # one long word: cut
+    ("abcdefghijklmnopqrstuvw xyz", "abcdefghijklmnopqrstuvw"),         # the 24th is a space
 ])
-def test_classify(status, statement, verdict):
-    answer = gp.classify(status, statement)
-    assert answer.verdict is verdict
-    assert answer.portal_statement == (statement if verdict is Verdict.ALLOWED else None)
+def test_the_name_is_cleaned_for_display(given, name):
+    got = gp.clean_name(given)
+    assert got == name
+    assert len(got) <= gp.NAME_LENGTH and all(c.isprintable() for c in got) and got == got.strip()
+    answer = gp.read_answer(200, body({"allowed": True, "access": "standard", "name": given}))
+    assert answer == Answer(Verdict.ALLOWED, "standard", name)
+
+
+@pytest.mark.parametrize("given", [None, "", "   ", "\u202e\u200b", " \n", "A" * 1025])
+def test_nothing_to_show_is_no_name_and_still_a_pass(given):
+    assert gp.clean_name(given) is None
+    answer = gp.read_answer(200, body({"allowed": True, "access": "elevated", "name": given}))
+    assert answer == Answer(Verdict.ALLOWED, "elevated", None) and answer.elevated
+
+
+def test_a_phone_outside_the_guest_networks_gets_no_name():
+    # the portal identified no device there: a name in that answer is not used
+    answer = gp.read_answer(200, body({"allowed": True, "access": "outside-untrusted-networks",
+                                       "name": "Maya Chen"}))
+    assert answer == Answer(Verdict.ALLOWED, "outside-untrusted-networks", None)
+    assert not answer.elevated
+
+
+def test_only_an_allowed_elevated_answer_is_elevated():
+    assert Answer(Verdict.ALLOWED, "elevated").elevated
+    assert not Answer(Verdict.DENIED, "elevated").elevated
+    assert not Answer(Verdict.UNAVAILABLE, "elevated").elevated
+    assert not Answer(Verdict.ALLOWED, "standard").elevated
+    assert not Answer(Verdict.ALLOWED).elevated
+
+
+# --- the request -------------------------------------------------------------------------------
+class FakeHTTP:
+    """Stands in for aiohttp.ClientSession: records how it was made and what was asked."""
+
+    def __init__(self, status=200, raw=b'{"allowed": true, "access": "elevated", "name": "Maya"}',
+                 chunk=7):
+        self.status, self.raw, self.chunk = status, raw, chunk
+        self.made: list = []
+        self.calls: list = []
+        self.closed = False
+
+    def __call__(self, **kw):
+        self.made.append(kw)
+        return self
+
+    def get(self, url, **kw):
+        self.calls.append((url, kw))
+        fake = self
+
+        class Response:
+            status = fake.status
+
+            class content:
+                @staticmethod
+                async def iter_chunked(n):
+                    for i in range(0, len(fake.raw), fake.chunk):
+                        yield fake.raw[i:i + fake.chunk]
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+        return Response()
+
+    async def close(self):
+        self.closed = True
+
+
+@pytest.fixture
+def fake_http(monkeypatch):
+    import aiohttp
+    http = FakeHTTP()
+    monkeypatch.setattr(aiohttp, "ClientSession", http)
+    return http
+
+
+def real_gate(**kw):
+    return PortalGate(gp.PortalConfig("http://portal.example:8080", TOKEN, **kw))
+
+
+async def test_the_request_carries_the_token_and_the_address_and_nothing_else(fake_http):
+    gate = real_gate()
+    answer = await gate.check("10.0.20.5")
+    assert answer == Answer(Verdict.ALLOWED, "elevated", "Maya")
+    [(url, kw)] = fake_http.calls
+    assert str(url) == "http://portal.example:8080/auth/lookup?ip=10.0.20.5"
+    assert kw == {"headers": {"Authorization": f"Bearer {TOKEN}"}, "allow_redirects": False}
+    [made] = fake_http.made
+    assert made["trust_env"] is False and made["headers"] == {"User-Agent": "Couchside"}
+    import aiohttp
+    assert isinstance(made["cookie_jar"], aiohttp.DummyCookieJar)
+    await gate.close()
+    assert fake_http.closed
+
+
+async def test_an_ipv6_phone_is_asked_about_url_encoded(fake_http):
+    gate = real_gate()
+    await gate.check("2001:db8:20::5")
+    [(url, kw)] = fake_http.calls
+    assert str(url) == "http://portal.example:8080/auth/lookup?ip=2001%3Adb8%3A20%3A%3A5"
+    assert "X-Forwarded-For" not in kw["headers"]
+
+
+async def test_a_long_body_is_not_read_to_the_end(fake_http):
+    fake_http.raw = body({"allowed": True, "access": "elevated", "name": "x" * 2_000_000})
+    fake_http.chunk = 1024
+    assert await real_gate().check("10.0.20.5") is gp.UNAVAILABLE
+
+
+@pytest.mark.parametrize("status,raw", [(401, b""), (404, b"Not Found"), (503, b'{"allowed": true}'),
+                                        (302, b""), (200, b"[]")])
+async def test_failed_requests_are_unavailable(fake_http, status, raw):
+    fake_http.status, fake_http.raw = status, raw
+    assert (await real_gate().check("10.0.20.5")).verdict is Verdict.UNAVAILABLE
+
+
+async def test_the_token_is_never_logged(fake_http, caplog):
+    caplog.set_level("DEBUG")
+    gate = real_gate()
+    await gate.check("10.0.20.5")
+    fake_http.raw = b'{"allowed": false}'
+    await gate.check("10.0.20.6")
+
+    async def boom(ip):
+        raise OSError(f"cannot connect with Bearer {TOKEN}")   # even an error that names it
+    gate.ask = boom
+    await gate.check("10.0.20.7")
+    assert caplog.records and TOKEN not in caplog.text and "Maya" not in caplog.text
 
 
 # --- remembered passes, shared and bounded checks ---------------------------------------------
@@ -194,7 +420,7 @@ def gate_with(answers, **kw):
         if isinstance(a, BaseException):
             raise a
         return a
-    cfg = gp.PortalConfig(gp.DEFAULT_URL, timeout=kw.pop("timeout", 1.0))
+    cfg = gp.PortalConfig(gp.DEFAULT_URL, TOKEN, timeout=kw.pop("timeout", 1.0))
     return PortalGate(cfg, clock=clock, ask=ask, **kw), asked, clock
 
 
@@ -210,6 +436,30 @@ async def test_a_pass_is_remembered_for_a_few_seconds_only():
     await gate.check("10.0.20.5", fresh=True)          # a join or a new address: always asked
     assert len(asked) == 3
     assert gp.CACHE_SECONDS <= 10
+
+
+@pytest.mark.parametrize("access", ["standard", "elevated", "outside-untrusted-networks"])
+async def test_a_remembered_pass_keeps_its_level_but_no_name(access):
+    answers = {"10.0.20.5": Answer(Verdict.ALLOWED, access, "Maya Chen")}
+    gate, asked, _ = gate_with(answers)
+    assert (await gate.check("10.0.20.5", fresh=True)).guest_name == "Maya Chen"
+    remembered = await gate.check("10.0.20.5")
+    assert remembered == Answer(Verdict.ALLOWED, access) and remembered.guest_name is None
+    assert remembered.elevated is (access == "elevated")
+    assert len(asked) == 1
+    answers["10.0.20.5"] = gp.DENIED                                    # revoked
+    assert (await gate.check("10.0.20.5", fresh=True)).guest_name is None
+
+
+async def test_a_fresh_answer_replaces_the_remembered_level():
+    answers = {"10.0.20.5": Answer(Verdict.ALLOWED, "elevated")}
+    gate, _, clock = gate_with(answers)
+    await gate.check("10.0.20.5")
+    answers["10.0.20.5"] = Answer(Verdict.ALLOWED, "standard")         # demoted in the portal
+    assert (await gate.check("10.0.20.5")).elevated                      # within the 5 s pass
+    clock.now += gp.CACHE_SECONDS + 0.1
+    assert not (await gate.check("10.0.20.5")).elevated
+    assert not (await gate.check("10.0.20.5")).elevated                  # and remembered as such
 
 
 async def test_denials_and_failures_are_never_remembered_and_end_a_pass():
@@ -247,7 +497,7 @@ async def test_checks_of_one_address_share_a_request_and_many_addresses_are_boun
         asked.append(ip)
         await release.wait()
         return Answer(Verdict.ALLOWED, "standard")
-    gate = PortalGate(gp.PortalConfig(gp.DEFAULT_URL, timeout=2), ask=ask)
+    gate = PortalGate(gp.PortalConfig(gp.DEFAULT_URL, TOKEN, timeout=2), ask=ask)
     same = [asyncio.ensure_future(gate.check("10.0.20.5")) for _ in range(5)]
     others = [asyncio.ensure_future(gate.check(f"10.0.21.{i}")) for i in range(gp.MAX_IN_FLIGHT - 1)]
     await asyncio.sleep(0.01)
@@ -271,76 +521,25 @@ async def test_old_passes_are_dropped_when_many_build_up():
     assert 0 < len(gate._passed) < 513
 
 
-async def test_a_broken_configuration_lets_nobody_in():
+async def test_a_broken_configuration_lets_nobody_in_and_asks_nobody(fake_http):
     gate = PortalGate(None)
     assert (await gate.check("10.0.20.5")).verdict is Verdict.UNAVAILABLE
     assert gate.client_ip("10.0.20.5", ["1.2.3.4"]) == "10.0.20.5"
     await gate.close()                 # nothing was opened
+    assert fake_http.calls == [] and fake_http.made == []
+
+
+async def test_check_on_without_a_token_asks_nobody(fake_http):
+    """What the TV builds when the check is on and no token is saved."""
+    with pytest.raises(ValueError):
+        gp.config_from_settings(config_settings(), None)
+    gate = PortalGate(None)
+    for ip in ("10.0.20.5", "10.0.20.5", "2001:db8:20::5"):
+        assert await gate.check(ip, fresh=True) is gp.UNAVAILABLE
+    assert fake_http.calls == [] and fake_http.made == []
 
 
 def test_client_ip_uses_the_configured_proxies():
-    gate = PortalGate(gp.PortalConfig(gp.DEFAULT_URL, trusted_proxies=PROXY))
+    gate = PortalGate(gp.PortalConfig(gp.DEFAULT_URL, TOKEN, trusted_proxies=PROXY))
     assert gate.client_ip("192.0.2.10", ["10.0.20.5"]) == "10.0.20.5"
     assert gate.client_ip("10.0.20.6", ["10.0.20.5"]) == "10.0.20.6"
-
-
-# --- the guest's name from the portal ---------------------------------------------------------
-@pytest.mark.parametrize("header,name", [
-    ("Maya%20Chen", "Maya Chen"),
-    ("maya", "maya"),
-    ("Zo%C3%AB%20%F0%9F%8E%89", "Zoë 🎉"),                               # UTF-8, an emoji
-    ("Zoe%CC%88", "Zoë"),                                               # combined to one character
-    ("%E2%80%AEnehC%20ayaM", "nehC ayaM"),                              # a bidi override is dropped
-    ("%E2%81%A6Maya%E2%81%A9%E2%80%8B", "Maya"),                        # isolates, zero-width space
-    ("Maya%07%1B%5B31m%00", "Maya[31m"),                                # control characters dropped
-    ("%20%20Maya%0A%0D%09Chen%C2%A0%E2%80%A8x%20", "Maya Chen x"),      # breaks and odd spaces: one space
-    ("%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E", None),                 # "(" isn't percent-encoded: strict
-    ("%3Cimg%20src%3Dx%3E", "<img src=x>"),                             # plain text, shown as such
-    ("Maximilian%20Alexander%20Habsburg", "Maximilian Alexander"),      # cut at a word
-    ("Maximilian%20Alexander%20von%20Habsburg", "Maximilian Alexander von"),  # ends on a word
-    ("A" * 30, "A" * 24),                                               # one long word: cut
-    ("abcdefghijklmnopqrstuvw%20xyz", "abcdefghijklmnopqrstuvw"),       # the 24th is a space
-])
-def test_guest_name_is_decoded_and_cleaned(header, name):
-    got = gp.guest_name([header])
-    assert got == name
-    if got is not None:
-        assert len(got) <= gp.NAME_LENGTH and all(c.isprintable() for c in got) and got == got.strip()
-
-
-@pytest.mark.parametrize("values", [
-    [], ["Maya%20Chen", "Maya%20Chen"],              # none, or more than one
-    [""], ["   "], ["%E2%80%AE%E2%80%8B"], ["%20%0A"],  # nothing left to show
-    ["Maya Chen"], ["Maya+Chen"], ["Maya%2"], ["%ZZ"], ["%"], ["Maya%"],  # not strictly encoded
-    ["%FF"], ["Maya%C3"], ["%C0%AE"], ["%ED%A0%80"],  # not UTF-8 (overlong, a surrogate)
-    ["Zoë"],                                        # raw non-ASCII
-    ["A" * 1025],                                   # absurdly long
-    [None], [b"Maya"],
-])
-def test_malformed_guest_name_is_no_name(values):
-    assert gp.guest_name(values) is None
-
-
-def test_name_only_comes_with_a_pass_for_an_identified_device():
-    name = ["Maya%20Chen"]
-    assert gp.classify(200, "standard", name) == Answer(Verdict.ALLOWED, "standard", "Maya Chen")
-    assert gp.classify(200, "elevated", name).guest_name == "Maya Chen"
-    assert gp.classify(200, "standard").guest_name is None          # a portal that sends none
-    # a client outside the guest networks wasn't identified: a name there is ignored
-    assert gp.classify(200, "outside-untrusted-networks", name) == \
-        Answer(Verdict.ALLOWED, "outside-untrusted-networks", None)
-    assert gp.classify(403, "standard", name) is gp.DENIED
-    assert gp.classify(200, None, name) is gp.UNAVAILABLE
-    assert gp.classify(503, None, name) is gp.UNAVAILABLE
-    # a malformed name is no name, and still a pass: the name never decides access
-    assert gp.classify(200, "standard", ["%FF"]) == Answer(Verdict.ALLOWED, "standard", None)
-
-
-async def test_a_remembered_pass_has_no_name():
-    answers = {"10.0.20.5": Answer(Verdict.ALLOWED, "standard", "Maya Chen")}
-    gate, asked, _ = gate_with(answers)
-    assert (await gate.check("10.0.20.5", fresh=True)).guest_name == "Maya Chen"
-    assert (await gate.check("10.0.20.5")) == Answer(Verdict.ALLOWED)   # from memory: no name kept
-    assert len(asked) == 1
-    answers["10.0.20.5"] = gp.DENIED                                    # revoked
-    assert (await gate.check("10.0.20.5", fresh=True)).guest_name is None

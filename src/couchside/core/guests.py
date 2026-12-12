@@ -5,8 +5,11 @@ queue at once, and an optional cooldown between adds. A skip ends whatever is pl
 whoever added it. A boost moves one of the guest's own waiting songs to play next (the
 newest boost wins, because each one is moved right after the current song).
 
-Admins (granted by the host: a one-time code or promotion) have no limits; admin status
-belongs to the device and lasts until revoked or guest mode ends.
+Admins have no limits. A guest is an admin when the host made them one (a one-time code or
+promotion on the TV) or when the guest Wi-Fi portal currently says their phone is elevated. The two
+are kept apart, so the portal's level going up and down never touches what the host granted.
+Revoking on the TV takes both away for the rest of the guest-mode session (the portal's level
+included); promotion or a redeemed code undoes that. Admin status belongs to the device.
 """
 
 from __future__ import annotations
@@ -16,11 +19,12 @@ import re
 import secrets
 from collections import OrderedDict
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 
 _DEVICE_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 MAX_NAME = 24
 MAX_GUESTS = 50
+MAX_OFFERED_PLAYLISTS = 50   # auto-play playlists one admin's lookups are remembered for
 CODE_TTL = 600.0   # seconds an admin code stays valid
 CODE_TRIES = 20            # wrong tries (all phones together) before the code is cancelled
 CODE_TRIES_PER_PHONE = 3   # wrong tries one phone gets per code (so one guest can't burn it)
@@ -50,7 +54,14 @@ class Guest:
     skips_used: int = 0
     boosts_used: int = 0
     last_add: float | None = None
-    admin: bool = False
+    # Guest(..., admin=True) means "made an admin by the host"; read `admin` for the combined answer
+    admin: InitVar[bool] = False
+    # made an admin by the host (a code or promotion on the TV)
+    host_admin: bool = False
+    # the guest Wi-Fi portal's last fresh answer for this phone said elevated
+    portal_admin: bool = False
+    # the host revoked this guest: the portal's level doesn't make them an admin this session
+    admin_revoked: bool = False
     # the address the guest Wi-Fi portal last let in for this phone (None: not checked yet)
     verified_ip: str | None = None
     # the name came from the guest Wi-Fi portal (the person it identified), not typed by the guest
@@ -59,6 +70,12 @@ class Guest:
     public_id: str = field(default_factory=lambda: secrets.token_urlsafe(9))
     # songs this guest's own searches returned: the only URIs they may add
     offered: OrderedDict[str, None] = field(default_factory=OrderedDict)
+    # playlists this admin's own auto-play lookups returned (URI -> entry): the only ones they may add
+    offered_playlists: OrderedDict[str, dict] = field(default_factory=OrderedDict)
+
+    def __post_init__(self, admin: bool) -> None:
+        if admin:
+            self.host_admin = True
 
     def offer(self, uris) -> None:
         for uri in uris:
@@ -66,6 +83,28 @@ class Guest:
             self.offered.move_to_end(uri)
             if len(self.offered) > 500:
                 self.offered.popitem(last=False)
+
+    def offer_playlists(self, entries) -> None:
+        for e in entries:
+            self.offered_playlists[e["uri"]] = {k: e[k] for k in ("uri", "name", "source")}
+            self.offered_playlists.move_to_end(e["uri"])
+            if len(self.offered_playlists) > MAX_OFFERED_PLAYLISTS:
+                self.offered_playlists.popitem(last=False)
+
+
+def _is_admin(guest: Guest) -> bool:
+    return guest.host_admin or (guest.portal_admin and not guest.admin_revoked)
+
+
+def _set_admin(guest: Guest, value: bool) -> None:
+    """`guest.admin = x` is the host's decision: True promotes, False revokes."""
+    guest.host_admin = bool(value)
+    guest.admin_revoked = not value
+
+
+# Set after the class is made, so the dataclass keeps `admin=` as an argument of its own
+Guest.admin = property(_is_admin, _set_admin,  # type: ignore[assignment]
+                       doc="An admin by the host's grant or by the portal's elevated level.")
 
 
 @dataclass
@@ -82,6 +121,8 @@ class GuestSession:
     _phone_misses: dict[str, int] = field(default_factory=dict)
     _banned: set[str] = field(default_factory=set)
     _former: dict[str, str] = field(default_factory=dict)  # removed guests' names (credits)
+    _revoked: set[str] = field(default_factory=set)     # device ids the host revoked this session
+    _announced: set[str] = field(default_factory=set)   # device ids already announced as portal admins
 
     def __post_init__(self) -> None:
         if not self.token:
@@ -102,6 +143,8 @@ class GuestSession:
         self._credits.clear()
         self._banned.clear()
         self._former.clear()
+        self._revoked.clear()
+        self._announced.clear()
         self.cancel_admin_code()
 
     # --- guests ---------------------------------------------------------------------
@@ -132,6 +175,7 @@ class GuestSession:
             if len(self.guests) >= MAX_GUESTS:
                 raise GuestError("This party is full — ask the host")
             guest = self.guests[device_id] = Guest(device_id, name)
+            guest.admin_revoked = device_id in self._revoked
         else:
             guest.name = name
         guest.name_verified = verified
@@ -180,18 +224,35 @@ class GuestSession:
                 self.cancel_admin_code()
                 self.code_cancelled = True
             raise GuestError(_WRONG_CODE)
-        guest.admin = True
+        self._grant(guest)
         self.cancel_admin_code()
+
+    def _grant(self, guest: Guest) -> None:
+        guest.admin = True
+        self._revoked.discard(guest.device_id)
 
     def promote(self, public_id: str) -> Guest:
         g = self.by_public_id(public_id)
-        g.admin = True
+        self._grant(g)
         return g
 
     def revoke(self, public_id: str) -> Guest:
+        """Takes host-granted admin away and keeps the portal's level from granting it again
+        for the rest of this guest-mode session (until promotion or a code)."""
         g = self.by_public_id(public_id)
         g.admin = False
+        self._revoked.add(g.device_id)
         return g
+
+    def set_portal_level(self, guest: Guest, elevated: bool) -> bool:
+        """The portal's level from a fresh answer for this guest's phone. True only when this
+        made a non-admin an admin for the first time this session (the TV says so once)."""
+        was = guest.admin
+        guest.portal_admin = bool(elevated)
+        if was or not guest.admin or guest.device_id in self._announced:
+            return False
+        self._announced.add(guest.device_id)
+        return True
 
     def reset(self, public_id: str) -> Guest:
         g = self.by_public_id(public_id)

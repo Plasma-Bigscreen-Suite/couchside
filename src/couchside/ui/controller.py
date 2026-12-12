@@ -20,6 +20,7 @@ from couchside.core import (
     updates,
 )
 from couchside.core.admin_actions import AdminHost
+from couchside.core.autoplay import Autoplay
 from couchside.core.beat import TempoTracker
 from couchside.core.connection import Connection, ConnState
 from couchside.core.discovery import choose_server, discover_mass
@@ -155,6 +156,9 @@ class AppController(QObject):
         self._lyric_lines: list[dict] = []
         self._lyrics_pending = False
         self._guest_session: GuestSession | None = None
+        # the admins' playlists: songs from them follow the queue while guest mode is on
+        self._autoplay = Autoplay(settings.autoplay_playlists)
+        self._topping_up = False
         self._guest_server = None
         self._guest_last_current: str | None = None
         self._guest_url = ""
@@ -526,6 +530,7 @@ class AppController(QObject):
     def _on_event(self, event) -> None:
         kind = str(getattr(getattr(event, "event", None), "value", "") or "")
         self._notify_guests(kind, getattr(event, "object_id", None))
+        self._top_up(kind, getattr(event, "object_id", None))
         if kind in _PLAYER_EVENTS:
             self._emit_speakers_if_changed()
         if self._queue_visible and kind in _QUEUE_EVENTS:
@@ -549,6 +554,47 @@ class AppController(QObject):
             self._guest_last_current = current
             self._guest_server.notify_changed()
             self.guestChanged.emit()
+
+    def _top_up(self, kind: str, object_id) -> None:
+        """Auto-play: on a change to the controlled queue, while guest mode is on, the list is not
+        empty (and not backing off) and the controlled speaker is playing, add a song when
+        nothing waits after the current one. One top-up at a time; it reads the queue again under
+        the guest session's lock, logs its failures and never raises."""
+        session = self._guest_session
+        if (session is None or kind not in _QUEUE_EVENTS or self._topping_up
+                or not self._autoplay.ready()):
+            return
+        ctx = self._guest_context()
+        if ctx is None:
+            return
+        client, queue_id, player_id = ctx
+        if object_id not in (None, queue_id):
+            return
+        try:
+            state = getattr(client.players.get(player_id), "playback_state", None)
+            queue = client.player_queues.get(queue_id)
+        except Exception:
+            return
+        if str(getattr(state, "value", state) or "").lower() != "playing":
+            return
+        if getattr(queue, "next_item", None) is not None:   # a song is waiting (no MA call)
+            return
+        self._topping_up = True
+
+        async def run():
+            try:
+                if self._guest_session is session and await self._autoplay.top_up(
+                        client, queue_id, session.lock):
+                    log.info("auto-play added a song")
+            except Exception:
+                log.exception("auto-play top-up failed")
+            finally:
+                self._topping_up = False
+        self._spawn(run())
+
+    def _save_autoplay(self) -> None:
+        self._settings.autoplay_playlists = self._autoplay.playlists
+        save_settings(self._settings)
 
     def _emit_speakers_if_changed(self) -> None:
         rows = self._speaker_rows()
@@ -988,10 +1034,11 @@ class AppController(QObject):
     # --- guest Wi-Fi portal check ----------------------------------------------------
     def _build_portal_gate(self) -> guest_portal.PortalGate | None:
         try:
-            config = guest_portal.config_from_settings(self._settings)
+            config = guest_portal.config_from_settings(self._settings,
+                                                       load_secret(guest_portal.TOKEN_FILE))
         except ValueError as e:
-            # only a hand-edited settings file gets here: nobody joins until it is fixed
-            log.warning("guest portal settings are not valid (%s): every check fails", e)
+            # a hand-edited settings file, or no lookup token saved: nobody joins until it is fixed
+            log.warning("guest portal check can't run (%s): every check fails", e)
             return guest_portal.PortalGate(None)
         return guest_portal.PortalGate(config) if config is not None else None
 
@@ -1026,16 +1073,17 @@ class AppController(QObject):
         self._settings.guest_portal_url = url
         self._portal_changed()
 
-    @Property(str, notify=guestChanged)
-    def guestPortalAccess(self) -> str:
-        return self._settings.guest_portal_access
+    @Property(bool, notify=guestChanged)
+    def hasGuestPortalToken(self) -> bool:
+        return load_secret(guest_portal.TOKEN_FILE) is not None
 
-    @Slot()
-    def cycleGuestPortalAccess(self) -> None:
-        levels = guest_portal.ACCESS_LEVELS
-        now = self._settings.guest_portal_access
-        self._settings.guest_portal_access = levels[(levels.index(now) + 1) % len(levels)] \
-            if now in levels else levels[0]
+    @Slot(str)
+    def setGuestPortalToken(self, text: str) -> None:
+        """The portal's lookup token, typed or pasted on the TV: kept in its own 0600 file and
+        only ever sent to the portal address. Empty keeps the saved one."""
+        token = text.strip() if isinstance(text, str) else ""
+        if token:
+            save_secret(guest_portal.TOKEN_FILE, token)
         self._portal_changed()
 
     @Property(int, notify=guestChanged)
@@ -1050,10 +1098,10 @@ class AppController(QObject):
 
     @Property(str, notify=guestChanged)
     def guestPortalCheckUrl(self) -> str:
-        """The address the TV asks, shown in Settings ("" when the settings don't validate)."""
+        """The address the TV asks (without the phone's address), shown in Settings ("" when the
+        settings don't validate)."""
         try:
-            st = self._settings
-            return guest_portal.verify_url(st.guest_portal_url, st.guest_portal_access)
+            return guest_portal.normalize_url(self._settings.guest_portal_url) + guest_portal.LOOKUP_PATH
         except ValueError:
             return ""
 
@@ -1098,7 +1146,8 @@ class AppController(QObject):
                          set_volume=self.playback.set_volume,
                          shuffle=lambda: np().shuffle if np() is not None else None,
                          set_shuffle=set_shuffle, speakers=self._speaker_rows,
-                         control=self.controlSpeaker, transfer=transfer)
+                         control=self.controlSpeaker, transfer=transfer,
+                         autoplay=lambda: self._autoplay, save_autoplay=self._save_autoplay)
 
     def _on_admin_event(self, kind: str, name: str) -> None:
         if kind == "admin":

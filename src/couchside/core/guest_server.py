@@ -7,7 +7,11 @@ reverse proxy at any path. A wrong or old token is 403. Rule violations are 400 
 With the guest Wi-Fi portal check on (core/guest_portal.py), joining and every action that
 changes something (search, add, skip, boost, admin code, admin tools) first asks the portal about
 the phone's address: a denial is 403 {"code": "portal_denied"} (and ends the guest's place in the
-party), a portal that can't answer is 503 {"code": "verification_unavailable"}.
+party, admin rights and all), a portal that can't answer is 503 {"code": "verification_unavailable"}
+(the guest and their admin rights stay; only the request is refused). Every pass also carries the
+portal's level, which is applied to the guest: "elevated" makes them an admin without a code, and
+a lower level takes that portal-given admin away again (what the host granted stays; a Revoke on
+the TV keeps the portal from granting it for the rest of the session, see core/guests.py).
 
 `GET api/name` says which name the joining phone gets without typing one: {"name": "Maya Chen"}
 when the portal let this phone's address in and named the person, else {"name": null} (also with
@@ -33,9 +37,9 @@ from typing import Any
 
 from aiohttp import WSMsgType, web
 
-from couchside.core import admin_actions, guest_actions
+from couchside.core import admin_actions, autoplay, guest_actions
 from couchside.core.admin_actions import AdminHost
-from couchside.core.guest_portal import DENIED_MESSAGE, UNAVAILABLE_MESSAGE, PortalGate, Verdict
+from couchside.core.guest_portal import DENIED_MESSAGE, UNAVAILABLE_MESSAGE, Answer, PortalGate, Verdict
 from couchside.core.guests import Guest, GuestError, GuestSession, NotAdmin
 
 log = logging.getLogger(__name__)
@@ -148,6 +152,8 @@ class GuestServer:
         r.add_post("/g/{token}/api/admin/volume", self._admin_volume)
         r.add_post("/g/{token}/api/admin/speaker", self._admin_speaker)
         r.add_post("/g/{token}/api/admin/guest", self._admin_guest)
+        r.add_post("/g/{token}/api/admin/autoplay/find", self._admin_autoplay_find)
+        r.add_post("/g/{token}/api/admin/autoplay", self._admin_autoplay)
 
     # --- lifecycle --------------------------------------------------------------------
     async def start(self) -> None:
@@ -232,13 +238,23 @@ class GuestServer:
         cls = web.HTTPForbidden if status == 403 else web.HTTPServiceUnavailable
         return cls(text=json.dumps({"error": message, "code": code}), content_type="application/json")
 
+    def _apply_level(self, session: GuestSession, guest: Guest, answer: Answer) -> None:
+        """The portal's level from a pass: elevated makes a portal admin, anything else ends one.
+        The TV hears of a guest's first portal admin of the session, as for a redeemed code."""
+        was = guest.admin
+        if session.set_portal_level(guest, answer.elevated):
+            self._on_admin_event("admin", guest.name)
+        if guest.admin != was:
+            self._on_change()
+            self.notify_changed()
+
     async def _verify(self, request: web.Request, session: GuestSession,
-                      guest: Guest | None = None) -> tuple[str, str | None] | None:
+                      guest: Guest | None = None) -> tuple[str, Answer] | None:
         """With the portal check on: may the phone behind this request (still) take part?
-        Returns its address and the name the portal gave for it, if any (None when the check is
-        off). A new phone (no guest) and a guest whose address changed are asked about afresh; a
-        denial ends their place in the party; "unavailable" refuses only this request. Admin
-        rights are never given or taken here except by that ending."""
+        Returns its address and the portal's answer (None when the check is off). A new phone
+        (no guest) and a guest whose address changed are asked about afresh; a denial ends their
+        place in the party; "unavailable" refuses only this request. A known guest gets the
+        level of every pass (a joining phone gets it once joined)."""
         gate = self._portal()
         if gate is None:
             return None
@@ -256,7 +272,8 @@ class GuestServer:
                 raise GuestError("Enter your name first")
             if guest is not None:
                 guest.verified_ip = ip
-            return ip, answer.guest_name
+                self._apply_level(session, guest, answer)
+            return ip, answer
         if answer.verdict is Verdict.DENIED:
             if guest is not None:
                 session.forget(guest)
@@ -300,14 +317,15 @@ class GuestServer:
             self._rate(request, "join", ip, burst=10, per=6)
             data = await self._body(request)
             device, name = data.get("deviceId"), data.get("name")
-            verified = portal_name = None
+            verified = answer = None
             if self._portal() is not None:
                 if name in (None, ""):      # the page expects the portal's name
                     session.check_device(device)
                 else:
                     session.check_join(device, name)   # a typo costs no portal request
                 # (None, None): the host turned the check off meanwhile
-                verified, portal_name = await self._verify(request, session) or (None, None)
+                verified, answer = await self._verify(request, session) or (None, None)
+            portal_name = answer.guest_name if answer is not None else None
             if self._limit_per_address() and device not in session.guests:
                 seen = self._addresses.setdefault((session.token, ip), set())
                 # a removed guest on a fresh browser (private tab, cleared data) is still
@@ -324,6 +342,7 @@ class GuestServer:
             guest = session.join(device, portal_name or name, verified=portal_name is not None)
             if verified is not None:
                 guest.verified_ip = verified
+                self._apply_level(session, guest, answer)
             if self._limit_per_address():
                 self._addresses.setdefault((session.token, ip), set()).add(guest.device_id)
             self._on_change()
@@ -338,8 +357,8 @@ class GuestServer:
             self._rate(request, "name", request.remote or "?", burst=10, per=6)
             if self._portal() is None:
                 return web.json_response({"name": None})
-            _, name = await self._verify(request, session) or (None, None)
-            return web.json_response({"name": name})
+            _, answer = await self._verify(request, session) or (None, None)
+            return web.json_response({"name": answer.guest_name if answer is not None else None})
         return await self._run(request, act)
 
     async def _state(self, request: web.Request) -> web.Response:
@@ -442,19 +461,25 @@ class GuestServer:
             raise GuestError("Bad request")
         return v
 
-    async def _admin(self, request: web.Request, action) -> web.Response:
-        """Admin endpoint: joined guest, admin flag checked here and again in the action."""
+    async def _admin(self, request: web.Request, action, changes: bool = True) -> web.Response:
+        """Admin endpoint: joined guest, admin flag checked here and again in the action. With
+        the portal check on, the flag is read after the portal was asked: its level may have
+        just made the guest an admin, or ended that. The answer is what the action returns, or
+        {"ok": true}; `changes`: phones and the TV refresh afterwards."""
         async def act(session):
             data = await self._body(request)
             guest = session.guest(data.get("deviceId"))
-            if not guest.admin:
+            if not guest.admin and self._portal() is None:
                 raise NotAdmin("Only an admin can do that")
             self._rate(request, "admin", guest.device_id, burst=10, per=1)
             await self._verify(request, session, guest)
-            await action(session, guest, data)
-            self._on_change()
-            self.notify_changed()
-            return web.json_response({"ok": True})
+            if not guest.admin:
+                raise NotAdmin("Only an admin can do that")
+            result = await action(session, guest, data)
+            if changes:
+                self._on_change()
+                self.notify_changed()
+            return web.json_response(result if result is not None else {"ok": True})
         return await self._run(request, act)
 
     def _host(self) -> AdminHost:
@@ -505,6 +530,26 @@ class GuestServer:
             async with session.lock:
                 await admin_actions.admin_guest(session, guest, self._text(data, "guestId", 40),
                                                 self._text(data, "action", 20))
+        return await self._admin(request, act)
+
+    async def _admin_autoplay_find(self, request: web.Request) -> web.Response:
+        async def act(session, guest, data):
+            query = self._text(data, "query", autoplay.MAX_QUERY)
+            client, _, _ = self._ctx()
+            try:
+                found = await admin_actions.admin_autoplay_find(client, self._host(), guest, query)
+            except (GuestError, web.HTTPException):
+                raise
+            except Exception as e:
+                log.warning("auto-play lookup failed: %s", e)
+                raise GuestError("Search didn't work — try again") from e
+            return {"playlists": found}
+        return await self._admin(request, act, changes=False)
+
+    async def _admin_autoplay(self, request: web.Request) -> web.Response:
+        async def act(session, guest, data):
+            admin_actions.admin_autoplay_change(self._host(), guest, self._text(data, "action", 20),
+                                                self._text(data, "uri", autoplay.MAX_QUERY))
         return await self._admin(request, act)
 
     async def _ws(self, request: web.Request) -> web.StreamResponse:

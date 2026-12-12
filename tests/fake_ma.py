@@ -35,8 +35,28 @@ CATALOGUE = [
 ALBUMS = [NS(name="Afterglow", uri="library://album/1", artist_str="Marisol Vega",
              media_type=NS(value="album"), image=None)]
 ARTISTS = [NS(name="The Lanterns", uri="library://artist/1", media_type=NS(value="artist"), image=None)]
-PLAYLISTS = [NS(name="Party Mix", uri="library://playlist/1", owner="Host",
-                media_type=NS(value="playlist"), image=None)]
+
+
+def playlist(name: str, provider: str, item_id: str, owner: str = "Host") -> NS:
+    """A playlist the way MA's model has it: `provider` and `item_id` make its URI."""
+    return NS(name=name, uri=f"{provider}://playlist/{item_id}", item_id=item_id, provider=provider,
+              owner=owner, provider_mappings=[NS(provider_domain=provider, item_id=item_id)],
+              media_type=NS(value="playlist"), image=None)
+
+
+SPOTIFY_ID, YTMUSIC_ID = "37i9dQZF1DX4dyzvuaRJ0n", "PLchillmix0001"
+PLAYLISTS = [playlist("Party Mix", "library", "1"),
+             playlist("Friday Night", "spotify", SPOTIFY_ID, owner="Spotify"),
+             playlist("Chill Mix", "ytmusic", YTMUSIC_ID, owner="Sam")]
+# each playlist's songs (catalogue tracks, none of them in the house queue at the start)
+PLAYLIST_TRACKS = {PLAYLISTS[0].uri: [CATALOGUE[3], CATALOGUE[4], CATALOGUE[5]],
+                   PLAYLISTS[1].uri: [CATALOGUE[3], CATALOGUE[5]],
+                   PLAYLISTS[2].uri: [CATALOGUE[4]]}
+# The Spotify web link opens as typed; the YouTube Music link only in its URI form (ytmusic://...):
+# both cases the real server may show, which is unverified.
+SPOTIFY_LINK = f"https://open.spotify.com/playlist/{SPOTIFY_ID}"
+YTMUSIC_LINK = f"https://music.youtube.com/playlist?list={YTMUSIC_ID}"
+LINKS = {SPOTIFY_LINK: PLAYLISTS[1].uri}
 RADIO = [NS(name="Night FM", uri="library://radio/1", media_type=NS(value="radio"), image=None)]
 
 
@@ -243,6 +263,8 @@ class FakeMusic(_Failing):
     def __init__(self, ma: FakeMA) -> None:
         super().__init__(ma)
         self.played: list[NS] = []
+        self.playlist_tracks = {uri: list(tracks) for uri, tracks in PLAYLIST_TRACKS.items()}
+        self.links = dict(LINKS)
 
     def get_media_item_image(self, item: Any, *_: Any) -> Any:
         return getattr(item, "image", None)
@@ -266,8 +288,24 @@ class FakeMusic(_Failing):
         return list(reversed(CATALOGUE))[:limit]
 
     async def get_item_by_uri(self, uri: str) -> NS | None:
+        """Like MA: a web link it can't open, or an unknown playlist, is an error. (Unknown track
+        URIs answer None, as the lyrics lookup in tests has always seen.)"""
         self._call("get_item_by_uri", uri)
-        return next((t for t in CATALOGUE if t.uri == uri), None)
+        uri = self.links.get(uri, uri)
+        for item in (*CATALOGUE, *ALBUMS, *ARTISTS, *PLAYLISTS, *RADIO):
+            if item.uri == uri:
+                return item
+        if uri.startswith(("http://", "https://")) or "://playlist/" in uri:
+            raise RuntimeError(f"MediaNotFoundError: {uri}")
+        return None
+
+    async def get_playlist_tracks(self, item_id: str, provider_instance_id_or_domain: str,
+                                  force_refresh: bool = False) -> list[NS]:
+        uri = f"{provider_instance_id_or_domain}://playlist/{item_id}"
+        self._call("get_playlist_tracks", uri)
+        if uri not in self.playlist_tracks:
+            raise RuntimeError(f"MediaNotFoundError: {uri}")
+        return list(self.playlist_tracks[uri])
 
 
 class FakeMA:

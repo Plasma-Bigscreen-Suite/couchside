@@ -99,9 +99,9 @@ QtObject {
     property int guestCooldown: 0
     property bool guestPortalEnabled: false
     property string guestPortalUrl: "http://guest-wifi-portal:8080"
-    property string guestPortalAccess: "standard"
+    property bool hasGuestPortalToken: false
     property int guestPortalTimeout: 3
-    property string guestPortalCheckUrl: guestPortalUrl + "/auth/verify?required_access=" + guestPortalAccess
+    property string guestPortalCheckUrl: guestPortalUrl + "/auth/lookup"
     property string guestTrustedProxies: ""
 
     // --- this speaker ---
@@ -189,9 +189,9 @@ QtObject {
     function cycleGuestMaxWaiting() { record("cycleGuestMaxWaiting", arguments) }
     function cycleGuestCooldown() { record("cycleGuestCooldown", arguments) }
     function toggleGuestPortal() { record("toggleGuestPortal", arguments); guestPortalEnabled = !guestPortalEnabled }
-    function cycleGuestPortalAccess() {
-        record("cycleGuestPortalAccess", arguments)
-        guestPortalAccess = guestPortalAccess === "standard" ? "elevated" : "standard"
+    function setGuestPortalToken(text) {
+        record("setGuestPortalToken", arguments)
+        if (text.trim() !== "") hasGuestPortalToken = true
     }
     function cycleGuestPortalTimeout() { record("cycleGuestPortalTimeout", arguments) }
     function setGuestPortalUrl(text) { record("setGuestPortalUrl", arguments) }

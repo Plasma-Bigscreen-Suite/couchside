@@ -143,6 +143,13 @@ restarts (on your network, not from a private tab either); their songs stay in t
 Behind a reverse proxy every phone shares the proxy's address, so a determined guest can
 rejoin from a new browser there.
 
+**Auto-play playlists.** While guest mode is on, Couchside can keep the music going from
+playlists you choose. When no guest song is waiting after the current one, the TV queues one
+song from those playlists, so guests' songs always play first. Only admins manage the list,
+from the Auto-play section of their phone's Admin panel: paste a playlist link or search by
+name, then tap Add (up to 10 playlists; Remove takes one off). It works with any service you
+have set up in Music Assistant, and only runs while guest mode is on.
+
 The guest page is served by Couchside on port **8780** of this TV (plain HTTP on your
 network); change it in Settings → Guests → **Guest page port** if something else uses it.
 (It used to be 8765, which Bigscreen Bridge now uses.) For HTTPS or access from outside, put a reverse proxy in front of it and set
@@ -151,13 +158,13 @@ network); change it in Settings → Guests → **Guest page port** if something 
 
 **Guest Wi-Fi check (optional, off by default).** With Settings → Guest mode → **Guest Wi-Fi
 check** on, a phone may join (and keep adding, skipping and boosting) only while the owner's
-guest Wi-Fi portal lets it in: Couchside asks the portal's `/auth/verify` about the phone's
-address (standard or elevated check). It never grants admin, and only the phone's address is
-sent. The portal must list this TV in its `TRUSTED_PROXIES`; see
-[docs/guest-portal.md](docs/guest-portal.md) for the setup on both sides and what that means.
-If the portal also names the person whose phone it let in (its optional `X-Guest-Name` answer
-header), the guest joins under that name without typing one; otherwise they type a name as
-before. The name is only ever text on the TV and the page, and grants nothing.
+guest Wi-Fi portal lets it in: Couchside asks the portal's `/auth/lookup` about the phone's
+address, with a **Portal lookup token** you save on the TV (only the address and the token are
+sent). The portal must have `GUEST_LOOKUP_TOKENS` and `GUEST_LOOKUP_NETWORKS` (including this TV)
+set; see [docs/guest-portal.md](docs/guest-portal.md) for the setup on both sides and what it
+means. A phone the portal marks elevated is an admin without the code (the host can still revoke
+it on the TV), and the name the portal gives is the name the guest joins under; otherwise they type
+one as before. The name is only ever text on the TV and the page.
 
 The other screens:
 

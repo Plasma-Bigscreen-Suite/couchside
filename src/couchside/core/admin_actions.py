@@ -6,15 +6,18 @@ stays Qt-free and testable. Admins never act on other admins: only the host does
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
+from couchside.core import autoplay as autoplay_mod
 from couchside.core import queue as queue_mod
+from couchside.core.autoplay import Autoplay
 from couchside.core.guest_actions import _queue, _upcoming
 from couchside.core.guests import Guest, GuestError, GuestSession, NotAdmin
 
 QUEUE_ACTIONS = ("play", "next", "up", "down", "remove")
 SPEAKER_ACTIONS = ("control", "transfer")
+AUTOPLAY_ACTIONS = ("add", "remove")
 
 
 @dataclass
@@ -26,6 +29,8 @@ class AdminHost:
     speakers: Callable[[], list[dict]]      # the TV's speaker rows
     control: Callable[[str], None]          # switch the speaker the TV (and guests) control
     transfer: Callable[[str], Awaitable[bool]]
+    autoplay: Callable[[], Autoplay | None] = field(default=lambda: None)   # the TV's auto-play list
+    save_autoplay: Callable[[], None] = field(default=lambda: None)         # keep it in settings.json
 
 
 def require_admin(guest: Guest) -> None:
@@ -88,6 +93,38 @@ async def admin_guest(session: GuestSession, actor: Guest, public_id: str, actio
         raise GuestError("Bad request")
 
 
+def _autoplay(host: AdminHost) -> Autoplay:
+    ap = host.autoplay()
+    if ap is None:
+        raise GuestError("Auto-play isn't available right now")
+    return ap
+
+
+async def admin_autoplay_find(client: Any, host: AdminHost, guest: Guest, query: str) -> list[dict]:
+    """Playlists for a link or a name. What it returns becomes what this admin may add."""
+    require_admin(guest)
+    _autoplay(host)
+    found = await autoplay_mod.find(client, query)
+    guest.offer_playlists(found)
+    return found
+
+
+def admin_autoplay_change(host: AdminHost, guest: Guest, action: str, uri: str) -> None:
+    """Add a playlist this admin's own lookup returned, or remove any listed one; then save."""
+    require_admin(guest)
+    ap = _autoplay(host)
+    if action == "add":
+        entry = guest.offered_playlists.get(uri) if isinstance(uri, str) else None
+        if entry is None:
+            raise GuestError("Find the playlist first")
+        ap.add(entry)
+    elif action == "remove":
+        ap.remove(uri)
+    else:
+        raise GuestError("Bad request")
+    host.save_autoplay()
+
+
 def admin_info(session: GuestSession, host: AdminHost, actor: Guest) -> dict:
     r = session.rules
     return {
@@ -100,4 +137,5 @@ def admin_info(session: GuestSession, host: AdminHost, actor: Guest) -> dict:
                     "skipsLeft": max(0, r.skips - g.skips_used),
                      "boostsLeft": max(0, r.boosts - g.boosts_used)}
                    for g in session.guests.values()],
+        "autoplay": ap.playlists if (ap := host.autoplay()) is not None else [],
     }

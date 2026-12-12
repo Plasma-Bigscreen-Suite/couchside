@@ -1,4 +1,6 @@
-"""App settings (JSON) and the MA token (separate 0600 file)."""
+"""App settings (JSON) and the credentials (each in its own 0600 file: the MA token, the DeepL key,
+the guest Wi-Fi portal's lookup token). Keys in settings.json that are no longer settings (such as
+the removed guest_portal_access) are ignored."""
 
 from __future__ import annotations
 
@@ -6,7 +8,7 @@ import json
 import logging
 import os
 import tempfile
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 from couchside.core.paths import config_dir
@@ -33,10 +35,10 @@ class AppSettings:
     guest_public_url: str | None = None
     # the guest page's port on this TV; not 8765, which Bigscreen Bridge uses
     guest_port: int = 8780
-    # Optional check of joining guests against the guest Wi-Fi portal (docs/guest-portal.md)
+    # Optional check of joining guests against the guest Wi-Fi portal (docs/guest-portal.md). Its
+    # lookup token is a secret of its own (load_secret("portal_token")), never kept here.
     guest_portal_enabled: bool = False
     guest_portal_url: str = "http://guest-wifi-portal:8080"
-    guest_portal_access: str = "standard"      # standard | elevated: the portal check to pass
     guest_portal_timeout: int = 3              # seconds, 1..10
     guest_trusted_proxies: str = ""            # reverse proxies whose X-Forwarded-For counts; "" = none
     autostart_requested: bool = False
@@ -52,6 +54,31 @@ class AppSettings:
     lyrics_shown: bool = False                 # Now Playing shows the words in place of the cover
     lyrics_visualizer: bool = True             # ...with the visualizer moving behind them
     accent: str = "teal-pink"                  # colour pair (see the controller's ACCENTS)
+    # what auto-play picks songs from while guest mode is on: [{"uri", "name", "source"}]
+    autoplay_playlists: list[dict] = field(default_factory=list)
+
+
+MAX_AUTOPLAY_PLAYLISTS = 10
+_ENTRY_LIMITS = {"uri": 500, "name": 200, "source": 100}
+
+
+def clean_playlists(value) -> list[dict]:
+    """The auto-play list as stored: each entry exactly {"uri", "name", "source"} (strings, the
+    URI not empty), no URI twice, at most 10. Anything else is dropped."""
+    out: list[dict] = []
+    if not isinstance(value, list):
+        return out
+    for entry in value:
+        if not isinstance(entry, dict):
+            continue
+        clean = {k: entry.get(k) for k in _ENTRY_LIMITS}
+        if (not all(isinstance(v, str) and len(v) <= _ENTRY_LIMITS[k] for k, v in clean.items())
+                or not clean["uri"] or any(e["uri"] == clean["uri"] for e in out)):
+            continue
+        out.append(clean)
+        if len(out) == MAX_AUTOPLAY_PLAYLISTS:
+            break
+    return out
 
 
 def _settings_path() -> Path:
@@ -89,6 +116,8 @@ def load_settings(path: Path | None = None) -> AppSettings:
             ok = value is None or isinstance(value, str)
         else:
             ok = isinstance(value, type(default))
+        if ok and f.name == "autoplay_playlists":
+            value = clean_playlists(value)
         if ok:
             values[f.name] = value
         else:

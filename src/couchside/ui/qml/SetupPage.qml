@@ -71,7 +71,7 @@ FocusScope {
     // the keyboard's Enter, which is awkward to reach on Bigscreen's keyboard); stay on the page.
     function handleBack() {
         for (const f of [urlField, tokenField, deeplField, libreField, captionField, publicUrlField, guestPortField,
-                          portalUrlField, proxiesField, playerNameField])
+                          portalUrlField, portalTokenField, proxiesField, playerNameField])
             if (f.editing) { f.stopEditing(); f.accepted(); return true }
         return false
     }
@@ -446,14 +446,6 @@ FocusScope {
                     onActivated: app.toggleGuestPortal()
                 }
                 SettingRow {
-                    objectName: "portalAccessRow"
-                    visible: app.guestPortalEnabled
-                    label: "Portal check to pass"
-                    value: app.guestPortalAccess === "elevated" ? "Elevated" : "Standard"
-                    hint: "Which of the portal's checks a phone must pass. It never makes anyone an admin"
-                    onActivated: app.cycleGuestPortalAccess()
-                }
-                SettingRow {
                     objectName: "portalTimeoutRow"
                     visible: app.guestPortalEnabled
                     label: "Portal check timeout"
@@ -473,6 +465,20 @@ FocusScope {
                     placeholderText: "http://guest-wifi-portal:8080"
                     inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase
                     onAccepted: { app.setGuestPortalUrl(text); text = app.guestPortalUrl }
+                }
+                Note {
+                    visible: app.guestPortalEnabled
+                    text: "Portal lookup token — one of the portal's GUEST_LOOKUP_TOKENS; it is only sent to the address above"
+                }
+                TvField {
+                    id: portalTokenField
+                    accessibleName: "Portal lookup token"
+                    objectName: "portalTokenField"
+                    visible: app.guestPortalEnabled
+                    placeholderText: app.hasGuestPortalToken ? "Saved — leave empty to keep it" : "Press OK, then paste or type the token"
+                    echoMode: TextInput.Password
+                    inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText | Qt.ImhSensitiveData
+                    onAccepted: { app.setGuestPortalToken(text); text = "" }
                 }
                 Note {
                     visible: app.guestPortalEnabled

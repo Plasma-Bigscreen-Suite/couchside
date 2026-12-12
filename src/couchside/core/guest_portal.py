@@ -1,22 +1,20 @@
 """Optional check of joining guests against the owner's guest Wi-Fi portal (Qt-free).
 
-The portal answers Traefik ForwardAuth checks at `GET /auth/verify?required_access=standard|elevated`:
-it only answers a caller in its TRUSTED_PROXIES that names the client in X-Forwarded-For, and says
-200 (allowed, with an `X-Guest-Access` header), 403 (not registered, or no permission), 400 (a bad
-`required_access`) or 503 (it could not look the device up). Couchside asks it the same way, for the
-address of the phone that is joining or acting, worked out here from the TCP connection (or from the
+The portal answers `GET /auth/lookup?ip=<address>` for callers that send `Authorization: Bearer
+<token>` with a token made for that purpose (and connect from its GUEST_LOOKUP_NETWORKS). A 200 with
+`{"allowed": true, "access": "standard"|"elevated"|"outside-untrusted-networks", "name": ...}` lets
+the phone in at that level, `{"allowed": false}` keeps it out. Couchside asks about the address of the
+phone that is joining or acting, worked out here from the TCP connection (or from the
 X-Forwarded-For of a reverse proxy this TV was told to trust). See docs/guest-portal.md.
 
-Only 200 lets a guest in. 403 is a denial. Anything else (a timeout, a refused connection, 400, 503,
-any other status, a redirect, an answer that isn't the portal's) is "unavailable": nobody gets in on
-it, and the guest can try again. Access level and guest name are separate: a 200 says only that the
-chosen level's check passed (clients outside the portal's guest networks pass every check), so no
-level is shown or inferred from it, and it never touches Couchside's admin rights.
+Only a 200 with exactly that JSON lets a guest in, and only `"access": "elevated"` in it makes the
+guest a portal admin (core/guests.py). `{"allowed": false}` is a denial. Anything else (a timeout, a
+refused connection, 401, 403, 404, 503, any other status, a redirect, a body of any other shape) is
+"unavailable": nobody gets in on it, and the guest can try again.
 
-A portal that knows whose device it let in may add that person's name to its 200 (`X-Guest-Name`,
-percent-encoded UTF-8; see docs/guest-portal.md, "The guest's name"). It is display text only: it is
-read only beside a `standard` or `elevated` pass, cleaned by `guest_name`, and anything malformed is
-no name. It never lets anyone in or changes what they may do.
+The name in the answer is display text only: it is used only beside `standard` or `elevated` (a
+device the portal identified), cleaned by `clean_name`, and never lets anyone in. The token is sent
+only to the configured portal address and never logged or shown.
 """
 
 from __future__ import annotations
@@ -25,40 +23,38 @@ import asyncio
 import contextlib
 import enum
 import ipaddress
+import json
 import logging
-import re
 import time
 import unicodedata
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
-from urllib.parse import unquote_to_bytes, urlsplit
+from urllib.parse import quote, urlsplit
 
 from couchside.core.guests import MAX_NAME
 
 log = logging.getLogger(__name__)
 
 DEFAULT_URL = "http://guest-wifi-portal:8080"
-VERIFY_PATH = "/auth/verify"
-ACCESS_LEVELS = ("standard", "elevated")
+LOOKUP_PATH = "/auth/lookup"
+TOKEN_FILE = "portal_token"  # the lookup token's own 0600 file next to settings.json (core/settings.py)
 DEFAULT_TIMEOUT = 3          # seconds for one check, connection included
 TIMEOUTS = (1, 2, 3, 5, 10)  # what the TV offers; anything from 1 to 10 s is valid
 MIN_TIMEOUT, MAX_TIMEOUT = 1, 10
 # A guest who passed is not asked about again for this long (per address). The portal itself reuses
 # its IP -> MAC table for 5 s by default (FORWARD_AUTH_NEIGHBOR_CACHE_SECONDS), so a revocation takes
 # that long there anyway; this keeps a busy party at one portal request per phone per 5 s. Only a
-# pass is remembered: a denial or a failure is asked again next time.
+# pass is remembered (with the level it came with): a denial or a failure is asked again next time.
 CACHE_SECONDS = 5.0
 MAX_IN_FLIGHT = 16           # different addresses checked at once; more are "unavailable" at once
-# The portal's own statement on a 200. Required as a sign that the portal answered (and not some
-# other web server at that address); it is never shown as a guest level.
-PORTAL_STATEMENTS = ("standard", "elevated", "outside-untrusted-networks")
-# Statements that mean "the portal found this device and its owner": only these may carry a name.
+MAX_ANSWER = 4096            # bytes of the portal's answer; longer is not the portal's answer
+# The portal's levels on a pass. Only "elevated" makes a portal admin.
+ACCESS = ("standard", "elevated", "outside-untrusted-networks")
+ELEVATED = "elevated"
+# Levels that mean "the portal found this device and its owner": only these may carry a name.
 IDENTIFIED = ("standard", "elevated")
-NAME_HEADER = "X-Guest-Name"
 NAME_LENGTH = MAX_NAME      # characters, as for a typed guest name
-_NAME_RAW_LIMIT = 1024      # header characters; longer is malformed, not cut
-# Strict percent-encoding: unreserved characters and %XX only (what the portal's quote(safe="") sends).
-_PERCENT_ENCODED = re.compile(r"(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+")
+_NAME_RAW_LIMIT = 1024      # characters as sent; longer is malformed, not cut
 
 UNAVAILABLE_MESSAGE = "Guest verification is unavailable"
 DENIED_MESSAGE = ("This phone isn't allowed to join: sign in to the guest Wi-Fi first, "
@@ -77,10 +73,15 @@ class Verdict(enum.Enum):
 @dataclass(frozen=True)
 class Answer:
     verdict: Verdict
-    # the portal's X-Guest-Access header on a 200, for the log only (never a guest level)
-    portal_statement: str | None = None
-    # the person the portal identified (its X-Guest-Name, cleaned); display text, never access
+    # the portal's level on a pass: standard, elevated or outside-untrusted-networks
+    access: str | None = None
+    # the person the portal identified (its "name", cleaned); display text, never access
     guest_name: str | None = None
+
+    @property
+    def elevated(self) -> bool:
+        """A pass at the portal's elevated level: the guest is a portal admin."""
+        return self.verdict is Verdict.ALLOWED and self.access == ELEVATED
 
 
 UNAVAILABLE = Answer(Verdict.UNAVAILABLE)
@@ -115,11 +116,12 @@ def normalize_url(text: str) -> str:
     return f"{u.scheme.lower()}://{host}" + (f":{port}" if port is not None else "")
 
 
-def verify_url(base: str, required_access: str) -> str:
-    """The one URL Couchside ever asks: base + fixed path + fixed query."""
-    if required_access not in ACCESS_LEVELS:
-        raise ValueError(f"unknown access level {required_access!r}")
-    return f"{normalize_url(base)}{VERIFY_PATH}?required_access={required_access}"
+def lookup_url(base: str, ip: str) -> str:
+    """The one URL Couchside ever asks: base + fixed path + the phone's address as `ip`."""
+    addr = parse_address(ip) if isinstance(ip, str) and ip == ip.strip() else None
+    if addr is None:
+        raise ValueError("not an IP address")
+    return f"{normalize_url(base)}{LOOKUP_PATH}?ip={quote(str(addr), safe='')}"
 
 
 def check_timeout(value) -> int:
@@ -193,22 +195,13 @@ def resolve_client_ip(peer: str | None, forwarded_for: Iterable[str],
 
 
 # --- the portal's answer ---------------------------------------------------------------------
-def guest_name(values: Iterable[str]) -> str | None:
-    """The name from the portal's X-Guest-Name header values, as plain text to show, or None.
+def clean_name(text) -> str | None:
+    """The portal's name as plain text to show, or None.
 
-    Exactly one value, strictly percent-encoded UTF-8 (anything else is None, never a guess).
     Line breaks, tabs and other spaces become one space; control characters, bidi overrides and
     every other invisible format character are dropped; at most NAME_LENGTH characters, cut at a
-    word where it can be."""
-    values = list(values)
-    if len(values) != 1 or not isinstance(values[0], str):
-        return None
-    raw = values[0].strip()
-    if len(raw) > _NAME_RAW_LIMIT or not _PERCENT_ENCODED.fullmatch(raw):
-        return None
-    try:
-        text = unquote_to_bytes(raw).decode("utf-8")
-    except UnicodeDecodeError:
+    word where it can be. Anything that isn't text, or is absurdly long, is no name."""
+    if not isinstance(text, str) or len(text) > _NAME_RAW_LIMIT:
         return None
     text = unicodedata.normalize("NFC", text)
     kept = "".join(" " if c.isspace() else c for c in text if c.isspace() or c.isprintable())
@@ -221,41 +214,61 @@ def guest_name(values: Iterable[str]) -> str | None:
     return name or None
 
 
-def classify(status: int, statement: str | None, names: Iterable[str] = ()) -> Answer:
-    """200 with the portal's X-Guest-Access is a pass, 403 a denial, anything else unavailable
-    (a 200 without the header isn't the portal speaking). A name is read only on a pass for a
-    device the portal identified (not for clients outside its guest networks)."""
-    if status == 200 and statement in PORTAL_STATEMENTS:
-        name = guest_name(names) if statement in IDENTIFIED else None
-        return Answer(Verdict.ALLOWED, statement, name)
-    if status == 403:
+def _no_repeats(pairs):
+    keys = [k for k, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise ValueError("a key twice")
+    return dict(pairs)
+
+
+def read_answer(status: int, body: bytes) -> Answer:
+    """A 200 with exactly `{"allowed": true, "access": <level>, "name": <text or null>}` is a pass,
+    a 200 with exactly `{"allowed": false}` a denial, anything else unavailable (not the portal
+    speaking, or the portal unable to say). A name is read only for a device the portal identified
+    (not for clients outside its guest networks); one with nothing to show is no name and still a
+    pass: the name never decides access."""
+    if status != 200 or not isinstance(body, bytes | bytearray) or len(body) > MAX_ANSWER:
+        return UNAVAILABLE
+    try:
+        data = json.loads(bytes(body).decode("utf-8"), object_pairs_hook=_no_repeats)
+    except ValueError:
+        return UNAVAILABLE
+    if not isinstance(data, dict):
+        return UNAVAILABLE
+    if data == {"allowed": False} and data["allowed"] is False:
         return DENIED
-    return UNAVAILABLE
+    if set(data) != {"allowed", "access", "name"} or data["allowed"] is not True:
+        return UNAVAILABLE
+    access, name = data["access"], data["name"]
+    if not isinstance(access, str) or access not in ACCESS or not (name is None or isinstance(name, str)):
+        return UNAVAILABLE
+    return Answer(Verdict.ALLOWED, access, clean_name(name) if access in IDENTIFIED else None)
 
 
 @dataclass(frozen=True)
 class PortalConfig:
     base_url: str
-    required_access: str = "standard"
+    token: str = field(default="", repr=False)    # never in a log, a repr or an error
     timeout: float = DEFAULT_TIMEOUT
     trusted_proxies: tuple[Network, ...] = ()
 
-    @property
-    def url(self) -> str:
-        return verify_url(self.base_url, self.required_access)
+    def url_for(self, ip: str) -> str:
+        return lookup_url(self.base_url, ip)
 
 
-def config_from_settings(st) -> PortalConfig | None:
+def config_from_settings(st, token: str | None) -> PortalConfig | None:
     """None when the check is off. Raises ValueError for values that don't validate (the TV's
-    setters never save those; a hand-edited settings file might)."""
+    setters never save those; a hand-edited settings file might) and when no lookup token is
+    saved: every check is then unavailable."""
     if not st.guest_portal_enabled:
         return None
-    access = st.guest_portal_access
-    if access not in ACCESS_LEVELS:
-        raise ValueError(f"unknown access level {access!r}")
-    return PortalConfig(base_url=normalize_url(st.guest_portal_url or ""), required_access=access,
-                        timeout=float(check_timeout(st.guest_portal_timeout)),
-                        trusted_proxies=parse_networks(st.guest_trusted_proxies or ""))
+    base = normalize_url(st.guest_portal_url or "")
+    timeout = float(check_timeout(st.guest_portal_timeout))
+    proxies = parse_networks(st.guest_trusted_proxies or "")
+    token = token.strip() if isinstance(token, str) else ""
+    if not token:
+        raise ValueError("no portal lookup token is saved")
+    return PortalConfig(base_url=base, token=token, timeout=timeout, trusted_proxies=proxies)
 
 
 Ask = Callable[[str], Awaitable[Answer]]
@@ -271,7 +284,7 @@ class PortalGate:
     clock: Callable[[], float] = time.monotonic
     cache_seconds: float = CACHE_SECONDS
     ask: Ask | None = None                     # tests replace the HTTP request
-    _passed: dict[str, float] = field(default_factory=dict)    # address -> valid until
+    _passed: dict[str, tuple[float, str | None]] = field(default_factory=dict)  # address -> (until, level)
     _in_flight: dict[str, asyncio.Future] = field(default_factory=dict)
     _http: object = None
 
@@ -281,12 +294,13 @@ class PortalGate:
 
     async def check(self, ip: str, fresh: bool = False) -> Answer:
         """`fresh`: don't use a remembered pass (a join, or a phone that changed address). Only a
-        fresh answer carries the portal's name for the guest: a remembered pass has none."""
+        fresh answer carries the portal's name for the guest: a remembered pass has none, but keeps
+        the level it was given with."""
         if self.config is None:
             return UNAVAILABLE
-        until = self._passed.get(ip)
+        until, access = self._passed.get(ip, (None, None))
         if not fresh and until is not None and self.clock() < until:
-            return Answer(Verdict.ALLOWED)
+            return Answer(Verdict.ALLOWED, access)
         task = self._in_flight.get(ip)
         if task is None:
             if len(self._in_flight) >= MAX_IN_FLIGHT:
@@ -304,27 +318,35 @@ class PortalGate:
             log.warning("guest portal check failed: %s", type(e).__name__)
             answer = UNAVAILABLE
         if answer.verdict is Verdict.ALLOWED:
-            self._passed[ip] = self.clock() + self.cache_seconds
+            self._passed[ip] = (self.clock() + self.cache_seconds, answer.access)
             if len(self._passed) > 512:   # forget expired passes
                 now = self.clock()
-                self._passed = {k: v for k, v in self._passed.items() if v > now}
+                self._passed = {k: v for k, v in self._passed.items() if v[0] > now}
         else:
             self._passed.pop(ip, None)
-        log.debug("guest portal: %s (portal says %s)", answer.verdict.value, answer.portal_statement)
+        log.debug("guest portal: %s (level %s)", answer.verdict.value, answer.access)
         return answer
 
     async def _request(self, ip: str) -> Answer:
-        """GET base + fixed path + fixed query; the only header of ours is X-Forwarded-For with
-        the one address. No cookies (none kept), no redirects, no proxy from the environment, and
-        nothing the phone sent. Reads the status, X-Guest-Access and X-Guest-Name, nothing else."""
+        """GET base + fixed path + `?ip=<the one address>`; the only header of ours is the token.
+        No cookies (none kept), no redirects, no proxy from the environment, and nothing the phone
+        sent. Reads the status and at most MAX_ANSWER bytes of the body, nothing else."""
         import aiohttp
+        from yarl import URL
 
+        # sent exactly as built (an IPv6 address stays percent-encoded), not re-quoted
+        url = URL(self.config.url_for(ip), encoded=True)
         if self._http is None:
             self._http = aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar(), trust_env=False,
                                                headers={"User-Agent": "Couchside"})
-        async with self._http.get(self.config.url, headers={"X-Forwarded-For": ip},
+        async with self._http.get(url, headers={"Authorization": f"Bearer {self.config.token}"},
                                   allow_redirects=False) as r:
-            return classify(r.status, r.headers.get("X-Guest-Access"), r.headers.getall(NAME_HEADER, []))
+            body = b""
+            async for chunk in r.content.iter_chunked(MAX_ANSWER + 1):
+                body += chunk
+                if len(body) > MAX_ANSWER:
+                    return UNAVAILABLE
+            return read_answer(r.status, body)
 
     async def close(self) -> None:
         http, self._http = self._http, None

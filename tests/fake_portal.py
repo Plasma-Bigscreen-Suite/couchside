@@ -1,20 +1,16 @@
-"""A small guest Wi-Fi portal for tests: `/auth/verify` as the real one answers it
-(opnsense-login/portal app/routes/forwardauth.py), on 127.0.0.1.
+"""A small guest Wi-Fi portal for tests: `GET /auth/lookup?ip=<address>` as the real one answers it
+(guest-wifi-portal, the lookup endpoint), on 127.0.0.1.
 
-- Only a caller in `trusted` that sends X-Forwarded-For gets an answer; anyone else gets 403.
-- The client is the right-most X-Forwarded-For hop that isn't trusted.
-- `required_access` must be `standard` or `elevated` (none means standard); anything else is 400.
-- Clients outside `untrusted` (the guest networks) pass both checks with
-  `X-Guest-Access: outside-untrusted-networks`; inside, a device in `devices` passes when its level
-  satisfies the check (200 with its level), else 403; an unknown device gets 403.
-- `mode` makes it misbehave: "down" (503), "error" (500), "bad-request" (400), "redirect" (302),
-  "slow" (answers late),
-  "garbage" (not HTTP at all), "no-header" (200 without X-Guest-Access).
-- A device whose address is in `names` also gets `X-Guest-Name` on its 200: the person's name,
-  percent-encoded UTF-8, as the portal change in docs/guest-portal.md sends it. `name_mode` changes
-  that: "omit" (no header, as today's portal), "raw" (the text as is, not encoded), "twice" (the
-  header two times), "outside" (a name for clients outside the guest networks too, from
-  `names["outside"]`), "on-denial" (a name on a 403 too). Otherwise a denial carries no name.
+- Only a caller in `networks` (GUEST_LOOKUP_NETWORKS) gets an answer (403 otherwise), and only with
+  `Authorization: Bearer <token>` (401 otherwise). `networks` or `token` empty: 404 (off).
+- `ip` must be the only parameter, given once, a literal address; anything else is 400.
+- An address outside `untrusted` (the guest networks) is allowed as `outside-untrusted-networks`
+  without a name; inside, a device in `devices` is allowed at its level ("standard" or "elevated")
+  with its owner's name from `names` (or null); an unknown device is `{"allowed": false}`.
+- `mode` makes it misbehave: "down" (503), "error" (500), "redirect" (302), "slow" (answers late).
+  `answer = (status, raw body)` makes it answer exactly that. `outside_name` puts a name in the
+  answer for clients outside the guest networks (the real portal never does).
+- `garbage()` gives another port that doesn't speak HTTP at all.
 Every request is kept in `requests` (method, path, query, headers, peer).
 """
 
@@ -22,22 +18,26 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
-from urllib.parse import parse_qsl, quote
+import json
+from urllib.parse import parse_qsl
 
 from aiohttp import web
-from multidict import CIMultiDict
 
+TOKEN = "fake-portal-lookup-token-0123456789abcdef"
 LEVELS = ("standard", "elevated")
 
 
 class FakePortal:
-    def __init__(self, trusted=("127.0.0.1/32",), untrusted=("10.0.20.0/24",)):
-        self.trusted = [ipaddress.ip_network(n) for n in trusted]
+    def __init__(self, networks=("127.0.0.1/32",), untrusted=("10.0.20.0/24", "2001:db8:20::/64"),
+                 token=TOKEN):
+        self.networks = [ipaddress.ip_network(n) for n in networks]
         self.untrusted = [ipaddress.ip_network(n) for n in untrusted]
+        self.token = token
         self.devices: dict[str, str] = {}      # ip -> "standard" | "elevated"
         self.names: dict[str, str] = {}        # ip -> the owner's display name
-        self.name_mode = ""
+        self.outside_name: str | None = None
         self.mode = ""
+        self.answer: tuple[int, bytes] | None = None
         self.delay = 5.0
         self.requests: list[dict] = []
         self.runner: web.AppRunner | None = None
@@ -48,15 +48,23 @@ class FakePortal:
     def url(self) -> str:
         return f"http://127.0.0.1:{self.port}"
 
-    def _in(self, ip, nets) -> bool:
+    @staticmethod
+    def _in(ip, nets) -> bool:
         try:
             addr = ipaddress.ip_address(ip)
         except ValueError:
             return False
-        return any(addr in n for n in nets)
+        return any(addr.version == n.version and addr in n for n in nets)
 
-    async def verify(self, request: web.Request) -> web.Response:
-        self.requests.append({"method": request.method, "path": request.path, "query": request.query_string,
+    @staticmethod
+    def _json(obj) -> web.Response:
+        return web.Response(text=json.dumps(obj), content_type="application/json",
+                            headers={"Cache-Control": "no-store"})
+
+    async def lookup(self, request: web.Request) -> web.Response:
+        # the query as sent on the wire (aiohttp's query_string is already decoded)
+        self.requests.append({"method": request.method, "path": request.path,
+                              "query": request.raw_path.partition("?")[2],
                               "headers": dict(request.headers), "peer": request.remote})
         if self.mode == "slow":
             await asyncio.sleep(self.delay)
@@ -64,57 +72,41 @@ class FakePortal:
             return web.Response(status=503, text="Access could not be checked right now.")
         if self.mode == "error":
             return web.Response(status=500, text="boom")
-        if self.mode == "bad-request":
-            return web.Response(status=400, text="Access check misconfigured.")
         if self.mode == "redirect":
             raise web.HTTPFound("/login")
-        peer, xff = request.remote, request.headers.get("X-Forwarded-For")
-        if not self._in(peer, self.trusted) or not xff:
-            return web.Response(status=403, text="This service is only available to registered devices.")
-        pairs = parse_qsl(request.query_string, keep_blank_values=True)
-        if any(k != "required_access" for k, _ in pairs) or len(pairs) > 1 \
-                or (pairs and pairs[0][1] not in LEVELS):
-            return web.Response(status=400, text="Access check misconfigured.")
-        required = pairs[0][1] if pairs else "standard"
-        hops = [h.strip() for h in xff.split(",") if h.strip()]
-        client = next((h for h in reversed(hops) if not self._in(h, self.trusted)), None)
-        if client is None:
-            return web.Response(status=403, text="no client")
-        headers = {"Cache-Control": "no-store"}
-        if self.mode == "no-header":
-            return web.Response(text="ok", headers=headers)
+        if self.answer is not None:
+            status, raw = self.answer
+            return web.Response(status=status, body=raw, content_type="application/json")
+        if not self.networks or not self.token:
+            return web.Response(status=404, text="Not Found")
+        if not self._in(request.remote, self.networks):
+            return web.Response(status=403, text="Forbidden")
+        if request.headers.get("Authorization") != f"Bearer {self.token}":
+            return web.Response(status=401, text="Unauthorized")
+        pairs = parse_qsl(request.raw_path.partition("?")[2], keep_blank_values=True)
+        if len(pairs) != 1 or pairs[0][0] != "ip":
+            return web.Response(status=400, text="Bad request")
+        try:
+            client = str(ipaddress.ip_address(pairs[0][1]))
+        except ValueError:
+            return web.Response(status=400, text="Bad request")
         if not self._in(client, self.untrusted):
-            outside = CIMultiDict({**headers, "X-Guest-Access": "outside-untrusted-networks"})
-            if self.name_mode == "outside":
-                outside.add("X-Guest-Name", quote(self.names["outside"], safe=""))
-            return web.Response(text="ok", headers=outside)
+            return self._json({"allowed": True, "access": "outside-untrusted-networks",
+                               "name": self.outside_name})
         level = self.devices.get(client)
-        if level is None:
-            return web.Response(status=403, text="not registered", headers=self._denial_name(client))
-        if LEVELS.index(level) < LEVELS.index(required):
-            return web.Response(status=403, text="no permission", headers=self._denial_name(client))
-        allowed = CIMultiDict({**headers, "X-Guest-Access": level})
-        allowed.extend(self._name(client))
-        return web.Response(text="ok", headers=allowed)
+        if level not in LEVELS:
+            return self._json({"allowed": False})
+        return self._json({"allowed": True, "access": level, "name": self.names.get(client)})
 
-    def _denial_name(self, client) -> CIMultiDict:
-        return self._name(client) if self.name_mode == "on-denial" else CIMultiDict()
-
-    def _name(self, client) -> CIMultiDict:
-        """The X-Guest-Name header(s) for a device on a pass, as `name_mode` says."""
-        name = self.names.get(client)
-        out = CIMultiDict()
-        if name is None or self.name_mode == "omit":
-            return out
-        value = name if self.name_mode == "raw" else quote(name, safe="")
-        out.add("X-Guest-Name", value)
-        if self.name_mode == "twice":
-            out.add("X-Guest-Name", value)
-        return out
+    async def verify(self, request: web.Request) -> web.Response:
+        """The ForwardAuth endpoint: Couchside must never call it."""
+        self.requests.append({"method": request.method, "path": request.path, "query": request.query_string,
+                              "headers": dict(request.headers), "peer": request.remote})
+        return web.Response(text="ok")
 
     async def login(self, request: web.Request) -> web.Response:
         self.requests.append({"path": request.path})
-        return web.Response(text="login page", headers={"X-Guest-Access": "standard"})
+        return self._json({"allowed": True, "access": "elevated", "name": "From a redirect"})
 
     async def _garbage_reply(self, reader, writer):
         self.requests.append({"path": "garbage"})
@@ -125,6 +117,7 @@ class FakePortal:
 
     async def start(self) -> FakePortal:
         app = web.Application()
+        app.router.add_route("*", "/auth/lookup", self.lookup)
         app.router.add_route("*", "/auth/verify", self.verify)
         app.router.add_get("/login", self.login)
         self.runner = web.AppRunner(app, access_log=None)
