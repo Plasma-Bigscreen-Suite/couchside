@@ -233,7 +233,7 @@ recent speaker (Sendspin) and Couchside logs (Up/Down scroll). Logs are also in 
 This speaker. The app also replaces a speaker supervisor left running from an older
 version of the app (it lives on across app updates), so a fix in an update takes effect.
 
-**Off while a video app is in front.** The speaker is on by default. While a video app
+**This TV's speaker is off while a video app is in front.** The speaker is on by default. While a video app
 (VacuumTube, Stremio TV, Filmmer) is in front, bigscreen-bridge, which runs outside the
 sandbox and can see which app that is, writes `sendspin.hold` next to `sendspin.status`
 (`~/.var/app/io.github.shreyasajj.Couchside/.local/state/couchside/`), so Home Assistant
@@ -250,7 +250,7 @@ and at most 120 seconds ahead, it stops the Sendspin daemon and doesn't start it
 file is gone, expired, too far ahead or not in that exact shape, the speaker is on again
 at once, so a bridge that died leaves the speaker off for two minutes at most. The
 supervisor never writes or deletes the file. A held speaker is not a fault: the warning
-button stays off, and Now Playing and Logs say "Off while a video app is in front".
+button stays off, and Now Playing and Logs say "This TV's speaker is off while a video app is in front".
 
 **Watchdog.** Once Music Assistant has connected to the speaker, the supervisor checks
 every 2 seconds that it still is (an established connection on the Sendspin port, from

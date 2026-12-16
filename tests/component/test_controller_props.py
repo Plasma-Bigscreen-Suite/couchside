@@ -1621,7 +1621,7 @@ async def test_a_held_speaker_is_described_and_never_lights_the_warning(health_c
     ctl.playback.local_player_found = False             # MA lost the player: it's off
     ctl._check_health()
     assert ctl.speakerHeld is True and seen == [True]
-    assert ctl.statusText == "Off while a video app is in front"
+    assert ctl.statusText == "This TV's speaker is off while a video app is in front"
     state["now"] += 60                                   # long after a problem would show
     ctl._check_health()
     assert ctl.problem == "" and ctl.problems == [] and state["starts"] == 0

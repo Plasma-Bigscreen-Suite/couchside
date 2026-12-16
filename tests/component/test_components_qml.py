@@ -593,7 +593,7 @@ def test_logs_list_what_is_wrong(h):
 def test_logs_say_a_held_speaker_is_off_and_not_wrong(h):
     h.set(speakerHeld=True)
     h.load("LogsPage")
-    assert h.shown("Off while a video app is in front") and h.shown("Logs")
+    assert h.shown("This TV's speaker is off while a video app is in front") and h.shown("Logs")
     assert not h.shown("Nothing is wrong right now.") and not h.shown("Something's wrong")
 
 

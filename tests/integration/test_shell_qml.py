@@ -570,11 +570,12 @@ async def test_a_speaker_held_for_a_video_app_is_off_not_wrong(ui, monkeypatch):
         now["t"] += 30
     pump(0.2)
     assert named(view, "problemChip").property("visible") is False
-    assert "Off while a video app is in front" in texts_on_screen(view)
+    assert "This TV's speaker is off while a video app is in front" in texts_on_screen(view)
     go(view, "logs")
     pump(0.2)
     on_screen = texts_on_screen(view)
-    assert "Off while a video app is in front" in on_screen and "Something's wrong" not in on_screen
+    assert "This TV's speaker is off while a video app is in front" in on_screen
+    assert "Something's wrong" not in on_screen
     if SHOTS:
         view.grabWindow().save(str(Path(SHOTS) / "logs-held.png"))
     assert problems(messages) == []

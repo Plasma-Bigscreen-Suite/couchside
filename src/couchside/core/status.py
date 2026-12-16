@@ -10,7 +10,7 @@ def needs_setup(state: ConnState, has_token: bool) -> bool:
     return not has_token or state in (ConnState.AUTH_FAILED, ConnState.NO_SERVER)
 
 
-SPEAKER_HELD = "Off while a video app is in front"
+SPEAKER_HELD = "This TV's speaker is off while a video app is in front"
 
 
 def status_text(state: ConnState, has_local_player: bool, has_token: bool = True,

@@ -42,7 +42,7 @@ def test_needs_setup():
 
 
 def test_a_held_speaker_says_why_it_is_off():
-    held = "Off while a video app is in front"
+    held = "This TV's speaker is off while a video app is in front"
     assert status_text(ConnState.CONNECTED, False, speaker_held=True) == held
     assert status_text(ConnState.CONNECTED, True, speaker_held=True) == held
     assert status_text(ConnState.RECONNECTING, False, speaker_held=True) == "Reconnecting…"
