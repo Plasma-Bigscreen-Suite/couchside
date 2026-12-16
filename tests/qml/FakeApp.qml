@@ -124,6 +124,7 @@ QtObject {
     property string updateText: "Up to date — OK to check again and install"
     property string problem: ""
     property var problems: []
+    property bool speakerHeld: false
     property string sendspinLog: "speaker line 1\nspeaker line 2"
     property string appLog: "app line 1"
 

@@ -27,7 +27,7 @@ from couchside.core.discovery import choose_server, discover_mass
 from couchside.core.format import art_url, format_time, palette_colour
 from couchside.core.guest_server import GuestServer, lan_ip
 from couchside.core.guests import CODE_TTL, GuestError, GuestRules, GuestSession
-from couchside.core.health import Problem, ProblemWatch, diagnose, supervisor_outdated
+from couchside.core.health import Problem, ProblemWatch, diagnose, speaker_held, supervisor_outdated
 from couchside.core.idle_inhibit import IdleInhibitor
 from couchside.core.lyrics import HttpClient, LyricsFetcher, TrackInfo
 from couchside.core.lyrics_text import is_english, romanize
@@ -192,6 +192,7 @@ class AppController(QObject):
         self._crossfade: crossfade.Crossfade | None = None   # read when Settings opens
         self._health = ProblemWatch(hold=15.0)
         self._problems: list[Problem] = []
+        self._speaker_held = False   # kept off while a video app is in front
         self._health_timer: QTimer | None = None
         self._last_start = float("-inf")       # when we last started the supervisor
         self._restarting_old: str | None = None  # the old build being replaced
@@ -663,7 +664,7 @@ class AppController(QObject):
         if self._server_question is not None:
             return "Confirm the Music Assistant address on the screen"
         return status_text(self.conn.state, self.playback.local_player_found,
-                           has_token=load_token() is not None)
+                           has_token=load_token() is not None, speaker_held=self._speaker_held)
 
     @Property(str, notify=changed)
     def title(self) -> str:
@@ -1815,6 +1816,9 @@ class AppController(QObject):
         elif not running and now - self._last_start >= 30.0:
             self._last_start = now
             self._start_local_sendspin()
+        if speaker_held(status) != self._speaker_held:
+            self._speaker_held = not self._speaker_held
+            self.changed.emit()
         found = diagnose(status=status, running=running, conn=self.conn.state,
                          local_player=self.playback.local_player_found,
                          has_token=load_token() is not None)
@@ -1834,6 +1838,11 @@ class AppController(QObject):
     @Property("QVariantList", notify=healthChanged)
     def problems(self) -> list[str]:
         return [p.message for p in self._problems]
+
+    @Property(bool, notify=changed)
+    def speakerHeld(self) -> bool:
+        """This TV's speaker is off while a video app is in front (not a problem)."""
+        return self._speaker_held
 
     async def _restart_sendspin(self) -> None:
         request_exit()

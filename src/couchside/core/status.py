@@ -10,8 +10,14 @@ def needs_setup(state: ConnState, has_token: bool) -> bool:
     return not has_token or state in (ConnState.AUTH_FAILED, ConnState.NO_SERVER)
 
 
-def status_text(state: ConnState, has_local_player: bool, has_token: bool = True) -> str:
+SPEAKER_HELD = "Off while a video app is in front"
+
+
+def status_text(state: ConnState, has_local_player: bool, has_token: bool = True,
+                speaker_held: bool = False) -> str:
     if state is ConnState.CONNECTED:
+        if speaker_held:
+            return SPEAKER_HELD
         return "" if has_local_player else "Waiting for this TV's speaker…"
     if state is ConnState.RECONNECTING:
         return "Reconnecting…"

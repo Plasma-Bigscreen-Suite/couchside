@@ -1,6 +1,7 @@
 """What counts as broken, for the warning button in the top bar: this TV's speaker (the
 bundled Sendspin daemon) stopped or keeps stopping, Music Assistant can't be reached or
-refused the token, or this TV's player is missing from Music Assistant. Qt-free."""
+refused the token, or this TV's player is missing from Music Assistant. A speaker held off
+while a video app is in front is none of these. Qt-free."""
 
 from __future__ import annotations
 
@@ -24,6 +25,11 @@ def supervisor_outdated(status: dict | None, running: bool, build: str) -> bool:
     return running and (status is None or status.get("build") != build)
 
 
+def speaker_held(status: dict | None) -> bool:
+    """The supervisor keeps the speaker off while a video app is in front: not a fault."""
+    return bool(status) and status.get("state") == "held"
+
+
 def diagnose(*, status: dict | None, running: bool, conn: ConnState, local_player: bool,
              has_token: bool) -> list[Problem]:
     out = []
@@ -37,7 +43,7 @@ def diagnose(*, status: dict | None, running: bool, conn: ConnState, local_playe
         out.append(Problem("server", "Can't reach Music Assistant"))
     elif conn is ConnState.AUTH_FAILED and has_token:
         out.append(Problem("login", "Music Assistant refused the token"))
-    elif conn is ConnState.CONNECTED and not local_player and not out:
+    elif conn is ConnState.CONNECTED and not local_player and not out and not speaker_held(status):
         out.append(Problem("player-missing", "This TV's speaker isn't in Music Assistant"))
     return out
 

@@ -52,3 +52,13 @@ def test_problems_show_only_once_they_last():
     assert watch.update([], now=11.0) == []              # fixed: gone at once
     assert watch.update(server, now=12.0) == []          # and the clock starts again
     assert ids(watch.update(crash, now=12.0)) == ["speaker-crashing"]   # a crash shows at once
+
+
+def test_a_speaker_held_off_for_a_video_app_is_not_a_problem():
+    from couchside.core.health import speaker_held
+    held = {**OK, "status": {"state": "held", "reason": "stremio", "build": "b1"}}
+    assert speaker_held(held["status"]) is True
+    assert speaker_held(OK["status"]) is False and speaker_held(None) is False
+    assert diagnose(**held) == []
+    assert diagnose(**{**held, "local_player": False}) == []      # gone from MA while held: expected
+    assert ids(diagnose(**{**held, "conn": ConnState.NO_SERVER})) == ["server"]   # still a fault

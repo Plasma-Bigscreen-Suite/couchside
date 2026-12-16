@@ -39,3 +39,10 @@ def test_needs_setup():
     assert needs_setup(ConnState.NO_SERVER, has_token=True)
     assert not needs_setup(ConnState.CONNECTED, has_token=True)
     assert not needs_setup(ConnState.RECONNECTING, has_token=True)
+
+
+def test_a_held_speaker_says_why_it_is_off():
+    held = "Off while a video app is in front"
+    assert status_text(ConnState.CONNECTED, False, speaker_held=True) == held
+    assert status_text(ConnState.CONNECTED, True, speaker_held=True) == held
+    assert status_text(ConnState.RECONNECTING, False, speaker_held=True) == "Reconnecting…"
