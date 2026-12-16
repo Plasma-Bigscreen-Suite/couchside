@@ -296,3 +296,25 @@ def test_main_reads_the_hold_file_and_reports_the_reason(tmp_path, monkeypatch):
     assert seen["running"]["state"] == "running" and seen["running"]["reason"] is None
     assert seen["connected"] in (True, False, None)
     assert read_status()["state"] == "stopped" and read_status()["reason"] is None
+
+
+def test_a_restarted_supervisor_finds_the_hold_and_keeps_the_speaker_off(tmp_path, monkeypatch):
+    """Logs → Restart this TV's speaker ends the supervisor and starts a new one: it must
+    see the bridge's hold at once and not start the daemon."""
+    import functools
+    import time
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    runner.hold_path().parent.mkdir(parents=True)
+    runner.hold_path().write_text(json.dumps({"until": time.time() + 60, "reason": "stremio"}))
+    monkeypatch.setattr(runner.subprocess, "Popen", lambda *a, **k: pytest.fail("started the daemon"))
+    seen = []
+
+    def sleep(_seconds):                      # one poll while held, then the app asks it to exit
+        seen.append(read_status())
+        request_exit()
+    monkeypatch.setattr(runner, "supervise", functools.partial(runner.supervise, sleep=sleep))
+    assert runner.main() == 0
+    assert seen[0]["state"] == "held" and seen[0]["reason"] == "stremio"
+    assert "speaker held (stremio), daemon not started" in runner.log_path().read_text()
+    assert runner.hold_path().exists()
