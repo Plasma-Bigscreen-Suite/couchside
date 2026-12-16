@@ -257,7 +257,9 @@ def test_status_file_round_trip(tmp_path):
     assert read_status(path) is None                      # never written
     write_status(path, "restarting", 1, build="abc", pid=42, now=1000.0)
     assert read_status(path) == {"state": "restarting", "exit_code": 1, "build": "abc",
-                                 "pid": 42, "updated": 1000.0}
+                                 "pid": 42, "updated": 1000.0, "reason": None}
+    write_status(path, "held", build="abc", pid=42, now=1001.0, reason="stremio")
+    assert read_status(path)["state"] == "held" and read_status(path)["reason"] == "stremio"
     path.write_text("not json")
     assert read_status(path) is None
 
@@ -288,6 +290,7 @@ def test_state_files_live_in_the_state_directory(tmp_path, monkeypatch):
     assert runner.control_path() == state / "sendspin.control"
     assert runner.lock_path() == state / "sendspin.lock"
     assert runner.status_path() == state / "sendspin.status"
+    assert runner.hold_path() == state / "sendspin.hold"
     assert runner.log_path() == state / "sendspin.log"
     runner.request_exit()                               # the default: the control file
     assert (state / "sendspin.control").read_text() == "exit"
