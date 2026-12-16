@@ -233,6 +233,32 @@ recent speaker (Sendspin) and Couchside logs (Up/Down scroll). Logs are also in 
 This speaker. The app also replaces a speaker supervisor left running from an older
 version of the app (it lives on across app updates), so a fix in an update takes effect.
 
+**This TV's speaker is off while a video app is in front.** The speaker is on by default. While a video app
+(VacuumTube, Stremio TV, Filmmer) is in front, bigscreen-bridge, which runs outside the
+sandbox and can see which app that is, writes `sendspin.hold` next to `sendspin.status`
+(`~/.var/app/io.github.shreyasajj.Couchside/.local/state/couchside/`), so Home Assistant
+and Music Assistant can't start music on the TV. It is a JSON object with exactly two keys:
+
+```json
+{"until": 1797436800.5, "reason": "stremio"}
+```
+
+`until` is a Unix time in seconds and `reason` is 1 to 64 printable characters. The bridge
+replaces the file in one step to renew the hold and deletes it to release it. The
+supervisor (`couchside-sendspin`) reads it every 2 seconds: while `until` is in the future
+and at most 120 seconds ahead, it stops the Sendspin daemon and doesn't start it. When the
+file is gone, expired, too far ahead or not in that exact shape, the speaker is on again
+at once, so a bridge that died leaves the speaker off for two minutes at most. The
+supervisor never writes or deletes the file. A held speaker is not a fault: the warning
+button stays off, and Now Playing and Logs say "This TV's speaker is off while a video app is in front".
+
+**Watchdog.** Once Music Assistant has connected to the speaker, the supervisor checks
+every 2 seconds that it still is (an established connection on the Sendspin port, from
+`/proc/net/tcp`). After 60 seconds without one it restarts the daemon, which announces it
+again so Music Assistant comes back. If no server connects after that, the next wait
+doubles (120 s, 240 s, then 300 s at most) and goes back to 60 s once one connects. Time
+held off doesn't count, and nothing happens while the speaker is held.
+
 **Screen saver.** While Couchside is the app in front and the speaker it shows is playing, it
 asks the desktop not to start the screen saver (an idle inhibition through the desktop
 portal, shown as "Music is playing in Couchside"), so Plasma Ambient stays away from Now

@@ -61,7 +61,7 @@ FocusScope {
         Text {
             visible: app.problems.length === 0
             textFormat: Text.PlainText
-            text: "Nothing is wrong right now."
+            text: app.speakerHeld ? "This TV's speaker is off while a video app is in front" : "Nothing is wrong right now."
             color: Theme.textDim
             font.pixelSize: Theme.body * page.u
         }
