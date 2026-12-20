@@ -257,7 +257,10 @@ every 2 seconds that it still is (an established connection on the Sendspin port
 `/proc/net/tcp`). After 60 seconds without one it restarts the daemon, which announces it
 again so Music Assistant comes back. If no server connects after that, the next wait
 doubles (120 s, 240 s, then 300 s at most) and goes back to 60 s once one connects. Time
-held off doesn't count, and nothing happens while the speaker is held.
+held off doesn't count, and nothing happens while the speaker is held. Right after a hold
+the first wait is 25 seconds instead of 60 (then doubling as before): the daemon said
+goodbye when it was stopped, so Music Assistant returns only if it notices the new
+announcement, which it does within about 15 seconds or not at all.
 
 **Screen saver.** While Couchside is the app in front and the speaker it shows is playing, it
 asks the desktop not to start the screen saver (an idle inhibition through the desktop

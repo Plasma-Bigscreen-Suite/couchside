@@ -256,6 +256,7 @@ def supervise(argv: list[str] | Callable[[], list[str]], log_file: Path, restart
               hold: Callable[[], str | None] | None = None,
               connected: Callable[[], bool | None] | None = None,
               reconnect_after: float = 60.0, reconnect_max: float = 300.0,
+              reconnect_after_hold: float = 25.0,
               clock: Callable[[], float] = time.monotonic) -> int:
     """Run the daemon, restarting it after a non-zero exit with a growing delay (reset
     after a run of `healthy_after` seconds). `argv` may be a function: it is called every
@@ -269,7 +270,10 @@ def supervise(argv: list[str] | Callable[[], list[str]], log_file: Path, restart
     is stopped and not started; it starts at once when the hold ends. `connected` says
     whether a server is connected to the daemon (None: can't tell). Once one has been,
     `reconnect_after` seconds with none restart the daemon (so it is announced again);
-    each such restart doubles the next wait, up to `reconnect_max`, until one connects."""
+    each such restart doubles the next wait, up to `reconnect_max`, until one connects.
+    A daemon started after a hold gets `reconnect_after_hold` seconds first instead: it
+    said goodbye when it was stopped, so the server comes back only if it notices the new
+    announcement, and when it has not by then it never will."""
     report = on_state or (lambda _state, _rc: None)
     held = hold or (lambda: None)
     stopping = False
@@ -335,6 +339,7 @@ def supervise(argv: list[str] | Callable[[], list[str]], log_file: Path, restart
                     return 0
                 pending = None
                 delay = restart_delay
+                reconnect_wait = min(reconnect_after, reconnect_after_hold)
             prepare_log(log_file, max_log_bytes)
             started = time.monotonic()
             again = False
