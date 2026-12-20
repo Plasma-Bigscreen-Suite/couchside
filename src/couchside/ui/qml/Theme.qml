@@ -19,6 +19,8 @@ QtObject {
     readonly property color scrim: "#b3000000"          // behind a sheet
     readonly property color ink: "#06121a"              // text and icons on the gradient
     readonly property color warn: "#ffd479"
+    readonly property color paper: "#dcd9d2"            // behind the guest QR: a soft white, easy on the eyes in a dark room
+    readonly property color paperLink: "#087266"        // the address on it
     function tint(colour, alpha) { return Qt.rgba(colour.r, colour.g, colour.b, alpha) }
 
     readonly property string fontFamily: "Noto Sans"

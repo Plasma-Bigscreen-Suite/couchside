@@ -1,7 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 
-// QR code from rows of "0"/"1" (app.qrRows), dark modules on white with the 4-module quiet
+// QR code from rows of "0"/"1" (app.qrRows), dark modules on soft white with the 4-module quiet
 // zone scanners need; drawn crisply at whole-pixel module sizes.
 Rectangle {
     id: qr
@@ -12,7 +12,7 @@ Rectangle {
 
     width: cell * modules
     height: width
-    color: "#ffffff"
+    color: Theme.paper
     radius: cell * 1.5
 
     Canvas {

@@ -1,7 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 
-// The guest QR on a white card: the code, the caption, the address. Shown top-right on
+// The guest QR on a soft-white card: the code, the caption, the address. Shown top-right on
 // every screen while guest mode is on. Focusable: OK emits clicked() (opens Guests).
 FocusScope {
     id: card
@@ -19,7 +19,7 @@ FocusScope {
     Keys.onEnterPressed: (event) => { if (!event.isAutoRepeat) clicked() }
     Keys.onPressed: (event) => { if (event.key === Qt.Key_Select) { if (!event.isAutoRepeat) clicked(); event.accepted = true } }
 
-    Rectangle { anchors.fill: parent; radius: 20 * card.u; color: "#ffffff" }
+    Rectangle { objectName: "qrPaper"; anchors.fill: parent; radius: 20 * card.u; color: Theme.paper }
     FocusRing { anchors.fill: parent; u: card.u; radius: 20 * card.u; shown: card.activeFocus }
 
     Column {
@@ -28,6 +28,7 @@ FocusScope {
         width: parent.width - 28 * card.u
         spacing: 10 * card.u
         QrCode {
+            objectName: "qrCode"
             anchors.horizontalCenter: parent.horizontalCenter
             rows: card.rows
             size: 184 * card.u
@@ -53,7 +54,7 @@ FocusScope {
             horizontalAlignment: Text.AlignHCenter
             // the address without the scheme and the token: enough to recognise, short enough to fit
             text: card.url.replace(/^https?:\/\//, "").replace(/[\/?#].*$/, "")
-            color: "#0a8f80"
+            color: Theme.paperLink
             font.pixelSize: 20 * card.u
             font.weight: Font.Bold
             elide: Text.ElideMiddle
