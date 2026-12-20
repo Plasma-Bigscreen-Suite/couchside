@@ -421,6 +421,9 @@ async def test_the_guest_qr_sits_bottom_right_on_now_playing_and_up_next_stays_u
     assert right - left > 1500                        # the words keep their width
     go(view, "queue")                                 # elsewhere it stays top-right
     assert box(named(view, "qrCard"))[1] < 100
+    x0, y0, _x1, _y1 = box(named(view, "qrCard"))     # drawn soft white, not glaring white
+    paper = view.grabWindow().pixelColor(int(x0) + 40, int(y0) + 8)
+    assert paper.name() == "#dcd9d2"
     if SHOTS:
         go(view, "now")
         view.grabWindow().save(str(Path(SHOTS) / "now-qr-corner.png"))

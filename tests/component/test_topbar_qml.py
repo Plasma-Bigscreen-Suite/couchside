@@ -117,6 +117,25 @@ def test_guest_mode_has_no_button_up_here_but_its_qr_card_opens_the_guest_list(v
     assert bar.property("qrWidth") > 0
 
 
+def luminance(colour):
+    def lin(c):
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+    return 0.2126 * lin(colour.redF()) + 0.7152 * lin(colour.greenF()) + 0.0722 * lin(colour.blueF())
+
+
+def test_the_qr_sits_on_a_soft_white_that_a_phone_still_scans(view):
+    """Pure white glares on a TV in a dark room; the card and the code share a softer one,
+    still far enough from the black modules for a camera."""
+    bar = named(view, "bar")
+    bar.setProperty("guestMode", True)
+    bar.setProperty("qrRows", ["101", "010", "101"])
+    pump()
+    paper, code = named(view, "qrPaper").property("color"), named(view, "qrCode").property("color")
+    assert paper == code                              # one sheet: no seam around the code
+    assert 0.6 < luminance(paper) < 0.8               # well under white (1.0)
+    assert (luminance(paper) + 0.05) / 0.05 > 12      # against black modules
+
+
 @pytest.mark.parametrize("guest", [False, True])
 def test_a_very_long_speaker_name_does_not_push_the_bar_off_screen(view, guest):
     bar = named(view, "bar")
