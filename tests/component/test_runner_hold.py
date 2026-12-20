@@ -262,8 +262,42 @@ def test_the_watchdog_never_acts_while_held_and_held_time_does_not_count(world):
     world.holds = [(20, 200, "stremio")]
     world.exit_at(300)
     world.run()
-    assert world.starts() == [0.0, 200.0, 262.0]          # quiet from 202 s, not from 12 s
-    assert waits(world) == [60.0]
+    assert world.starts() == [0.0, 200.0, 228.0, 280.0]   # quiet from 202 s, not from 12 s
+    assert waits(world) == [25.0, 50.0]
+
+
+def test_after_a_hold_the_watchdog_gives_the_server_less_time_to_come_back(world):
+    # the daemon said goodbye for the hold, so the server only returns if it notices the
+    # new announcement: when it hasn't soon, announce again instead of waiting a minute
+    world.links = lambda now: now < 10
+    world.holds = [(20, 200, "stremio")]
+    world.exit_at(900)
+    world.run()
+    assert waits(world) == [25.0, 50.0, 100.0, 200.0, 300.0]
+
+
+def test_a_server_back_after_a_hold_puts_the_usual_wait_back(world):
+    world.links = lambda now: now < 10 or 210 <= now < 220
+    world.holds = [(20, 200, "stremio")]
+    world.exit_at(300)
+    world.run()
+    assert world.starts() == [0.0, 200.0, 280.0] and waits(world) == [60.0]
+
+
+def test_a_hold_in_the_middle_of_backing_off_starts_from_the_short_wait(world):
+    world.links = lambda now: now < 10
+    world.holds = [(100, 150, "vacuumtube")]              # after the 60 s wait, into the 120 s one
+    world.exit_at(200)
+    world.run()
+    assert waits(world) == [60.0, 25.0]
+
+
+def test_the_wait_after_a_hold_is_never_longer_than_the_usual_one(world):
+    world.links = lambda now: now < 10
+    world.holds = [(20, 200, "stremio")]
+    world.exit_at(230)
+    world.run(reconnect_after=10.0)
+    assert waits(world)[0] == 10.0
 
 
 def test_no_connected_function_means_no_watchdog(world):
