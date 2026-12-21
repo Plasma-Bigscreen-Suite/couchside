@@ -49,6 +49,7 @@ class World:
         self.daemons: list[FakeDaemon] = []
         self.holds: list[tuple[float, float, str]] = []    # (from, until, reason)
         self.links = lambda now: None                     # what connected() says at `now`
+        self.dial_links = lambda now: None                # ...and connected(url), while dialling
         self.argv = ["sendspin", "daemon", "--name", "Living Room TV"]
         self.events: list[tuple[float, object]] = []
         self.states: list[tuple[str, int | None]] = []
@@ -77,12 +78,18 @@ class World:
     def hold(self):
         return next((r for start, end, r in self.holds if start <= self.now < end), None)
 
+    def connected(self, url=None):
+        return (self.dial_links if url else self.links)(self.now)
+
+    def command(self, url=None):
+        return [*self.argv, "--url", url] if url else list(self.argv)
+
     def run(self, **kw):
         options = {"sleep": self.advance, "clock": lambda: self.now, "hold": self.hold,
-                   "connected": lambda: self.links(self.now), "poll": POLL,
+                   "connected": self.connected, "poll": POLL,
                    "control_file": self.control, "on_state": lambda s, rc: self.states.append((s, rc)),
                    **kw}
-        return supervise(lambda: self.argv, self.log, **options)
+        return supervise(self.command, self.log, **options)
 
     def lines(self, pattern):
         return re.findall(pattern, self.log.read_text()) if self.log.exists() else []

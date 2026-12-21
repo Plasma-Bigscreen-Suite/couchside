@@ -228,8 +228,9 @@ Home Assistant shows); the rows hide when Music Assistant can't be reached.
 top bar when this TV's speaker keeps stopping or isn't running, when Music Assistant can't
 be reached or refuses the token, or when this TV's speaker is missing from Music
 Assistant (the last few only after they last 15 seconds, so a short reconnect doesn't
-count; after a video app lets go of the speaker, a missing speaker only after a minute,
-the time Music Assistant can take to find it again). OK on it opens **Logs**: what is wrong, **Restart this TV's speaker**, and the
+count; after a video app lets go of the speaker, a missing speaker only after a minute:
+a speaker that dials Music Assistant is back within seconds, but one that has to be found
+over mDNS can take that long). OK on it opens **Logs**: what is wrong, **Restart this TV's speaker**, and the
 recent speaker (Sendspin) and Couchside logs (Up/Down scroll). Logs are also in Settings →
 This speaker. The app also replaces a speaker supervisor left running from an older
 version of the app (it lives on across app updates), so a fix in an update takes effect.
@@ -253,15 +254,58 @@ at once, so a bridge that died leaves the speaker off for two minutes at most. T
 supervisor never writes or deletes the file. A held speaker is not a fault: the warning
 button stays off, and Now Playing and Logs say "This TV's speaker is off while a video app is in front".
 
-**Watchdog.** Once Music Assistant has connected to the speaker, the supervisor checks
-every 2 seconds that it still is (an established connection on the Sendspin port, from
-`/proc/net/tcp`). After 60 seconds without one it restarts the daemon, which announces it
-again so Music Assistant comes back. If no server connects after that, the next wait
-doubles (120 s, 240 s, then 300 s at most) and goes back to 60 s once one connects. Time
-held off doesn't count, and nothing happens while the speaker is held. Right after a hold
-the first wait is 25 seconds instead of 60 (then doubling as before): the daemon said
-goodbye when it was stopped, so Music Assistant returns only if it notices the new
-announcement, which it does within about 15 seconds or not at all.
+**How the speaker reaches Music Assistant.** When Couchside knows which Music Assistant it
+uses (the typed **Server address**, or else the address its token belongs to), the speaker
+connects to that server's Sendspin port itself (`ws://HOST:8927/sendspin`, `wss://` when
+the address is `https://`) and reconnects by itself whenever the connection drops. After a
+video app lets go of the speaker it is back in Music Assistant in about 3 seconds, as the
+same player with the same queue. Before, the speaker only listened (on port 8937) and waited
+for Music Assistant to find it over mDNS, which took 15 to 45 seconds or more.
+
+If no server is connected to the dialling speaker for 20 seconds (from its start, or from
+losing its server), the supervisor restarts it listening, as before, so a Music Assistant
+whose Sendspin port is closed or moved still finds it over mDNS. It dials again 5 minutes
+later (then after 10, 20, 40 minutes, at most an hour; back to 5 minutes once a dial
+connects), right away when the address or the speaker's settings change, and not while a
+server is connected to the listening speaker (music may be playing): then it dials at the
+next start, such as after a video app. With no address known it listens, as before. Each
+switch is a `couchside-sendspin: …` line in the Sendspin log.
+
+Two settings in `settings.json` (no Settings screen control yet) change this:
+
+| Setting | Default | What it does |
+|---------|---------|--------------|
+| `sendspin_connection` | `"auto"` | `"auto"`: dial when the address is known, listen otherwise; `"listen"`: only ever listen (the old behaviour) |
+| `sendspin_server_port` | `8927` | Music Assistant's Sendspin port (the path is always `/sendspin`) |
+
+`sendspin_port` (8937) is the port the speaker listens on when it isn't dialling.
+
+**Watchdog.** While the speaker listens, once Music Assistant has connected to it the
+supervisor checks every 2 seconds that it still is (an established connection on the
+Sendspin port, from `/proc/net/tcp`). After 60 seconds without one it restarts the daemon,
+which announces it again so Music Assistant comes back. If no server connects after that,
+the next wait doubles (120 s, 240 s, then 300 s at most) and goes back to 60 s once one
+connects. Time held off doesn't count, and nothing happens while the speaker is held.
+Right after a hold the first wait is 25 seconds instead of 60 (then doubling as before):
+the daemon said goodbye when it was stopped, so Music Assistant returns only if it notices
+the new announcement, which it does within about 15 seconds or not at all. A dialling
+speaker needs none of this (it reconnects by itself); the supervisor only watches for a
+connection to the server's Sendspin port to decide when to fall back to listening.
+
+**`sendspin.status`.** The supervisor keeps a JSON file next to the hold file for the app
+and for bigscreen-bridge, rewritten whenever something in it changes:
+
+| Key | Meaning |
+|-----|---------|
+| `state` | `"running"`, `"restarting"` (the daemon failed and starts again soon), `"held"` or `"stopped"` |
+| `exit_code` | the failed daemon's exit code while `restarting`, else `null` |
+| `reason` | why it is held (the hold file's `reason`), else `null` |
+| `build`, `pid`, `updated` | the supervisor's build, process id, and when the file was written (Unix time) |
+| `mode` | while running: `"dial"` (the speaker connects to Music Assistant) or `"listen"` (it waits to be found); `null` otherwise |
+| `server` | the Sendspin address dialled (`null` while listening or not running) |
+| `connected` | whether a server is connected right now: `true`, `false`, or `null` when that can't be told or the daemon isn't running |
+
+`mode`, `server` and `connected` are new; the other keys are unchanged.
 
 **Screen saver.** While Couchside is the app in front and the speaker it shows is playing, it
 asks the desktop not to start the screen saver (an idle inhibition through the desktop
@@ -413,7 +457,12 @@ player selection), `src/couchside/sendspin` (bundled player helpers),
   `sendspin.cli:main`.
 - **Default port clash.** Sendspin 9.1 listens on 8928 by default. Couchside's copy
   uses **8937** (`sendspin_port` in settings) so it can run beside another
-  Sendspin install on the same machine.
+  Sendspin install on the same machine. It only listens when it isn't dialling.
+- **Dialling the server.** `sendspin daemon --url ws://HOST:8927/sendspin` connects to
+  Music Assistant's Sendspin server instead of listening (`--port` is then unused and
+  nothing is announced over mDNS) and retries a lost connection by itself (1 s, doubling
+  to 300 s). Music Assistant 2.11.1 takes such a client as the same player as the
+  listening one (same id, same queue), since the id comes from the settings dir.
 - **MPRIS bus name** is `org.mpris.MediaPlayer2.Sendspin.instance<pid>`, hence the
   `--own-name=org.mpris.MediaPlayer2.Sendspin.*` Flatpak permission.
 - **Image proxy sizes.** MA 2.10.9's `/imageproxy/…?size=N` only accepts 256, 512 and

@@ -20,6 +20,23 @@ def test_argv_uses_sendspin_port():
     assert argv[argv.index("--port") + 1] == "9000"
 
 
+def test_argv_dials_a_server_instead_of_listening():
+    argv = build_daemon_argv(AppSettings(sendspin_port=9000, player_name="Den TV"), Path("/cfg/sendspin"),
+                             url="ws://192.0.2.10:8927/sendspin")
+    assert argv == [sys.executable, "-c", "import sys; from sendspin.cli import main; sys.exit(main())",
+                    "daemon", "--settings-dir", "/cfg/sendspin", "--url", "ws://192.0.2.10:8927/sendspin",
+                    "--name", "Den TV"]
+    listening = build_daemon_argv(AppSettings(), Path("/x"))
+    assert build_daemon_argv(AppSettings(), Path("/x"), url=None) == listening
+
+
+def test_a_dialling_argv_keeps_the_audio_options():
+    s = AppSettings(sendspin_audio_device="sink:alsa_output.hdmi", sendspin_delay_ms=120)
+    argv = build_daemon_argv(s, Path("/x"), url="ws://192.0.2.10:8927/sendspin")
+    assert "--url" in argv and "--port" not in argv
+    assert argv[-4:] == ["--audio-device", "pulse", "--output-delay-ms", "120"]
+
+
 def test_argv_uses_player_name():
     argv = build_daemon_argv(AppSettings(player_name="Den TV"), Path("/x"))
     assert argv[-2:] == ["--name", "Den TV"]
@@ -257,7 +274,11 @@ def test_status_file_round_trip(tmp_path):
     assert read_status(path) is None                      # never written
     write_status(path, "restarting", 1, build="abc", pid=42, now=1000.0)
     assert read_status(path) == {"state": "restarting", "exit_code": 1, "build": "abc",
-                                 "pid": 42, "updated": 1000.0, "reason": None}
+                                 "pid": 42, "updated": 1000.0, "reason": None,
+                                 "mode": None, "server": None, "connected": None}
+    write_status(path, "running", build="abc", pid=42, now=1000.5, mode="dial",
+                 server="ws://192.0.2.10:8927/sendspin", connected=True)
+    assert read_status(path)["mode"] == "dial" and read_status(path)["connected"] is True
     write_status(path, "held", build="abc", pid=42, now=1001.0, reason="stremio")
     assert read_status(path)["state"] == "held" and read_status(path)["reason"] == "stremio"
     path.write_text("not json")

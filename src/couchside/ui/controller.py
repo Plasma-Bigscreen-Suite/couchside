@@ -1344,6 +1344,8 @@ class AppController(QObject):
             self._set_toast("The guest port must be a number from 1024 to 65535")
             self.guestChanged.emit()   # the field shows the port in use again
             return
+        # reserved even while the speaker dials Music Assistant: it listens on this port
+        # whenever it can't dial
         if port == self._settings.sendspin_port:
             self._set_toast(f"Port {port} is this TV's Sendspin: pick another")
             self.guestChanged.emit()
@@ -1825,7 +1827,7 @@ class AppController(QObject):
             self._start_local_sendspin()
         if speaker_held(status) != self._speaker_held:
             self._speaker_held = not self._speaker_held
-            if not self._speaker_held:   # let go: Music Assistant needs a while to find it
+            if not self._speaker_held:   # let go: the speaker may need a while to be back
                 self._health.expect("player-missing", now + RETURNING)
             self.changed.emit()
         found = diagnose(status=status, running=running, conn=self.conn.state,
