@@ -228,7 +228,8 @@ Home Assistant shows); the rows hide when Music Assistant can't be reached.
 top bar when this TV's speaker keeps stopping or isn't running, when Music Assistant can't
 be reached or refuses the token, or when this TV's speaker is missing from Music
 Assistant (the last few only after they last 15 seconds, so a short reconnect doesn't
-count). OK on it opens **Logs**: what is wrong, **Restart this TV's speaker**, and the
+count; after a video app lets go of the speaker, a missing speaker only after a minute,
+the time Music Assistant can take to find it again). OK on it opens **Logs**: what is wrong, **Restart this TV's speaker**, and the
 recent speaker (Sendspin) and Couchside logs (Up/Down scroll). Logs are also in Settings →
 This speaker. The app also replaces a speaker supervisor left running from an older
 version of the app (it lives on across app updates), so a fix in an update takes effect.

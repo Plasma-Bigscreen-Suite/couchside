@@ -13,6 +13,11 @@ from couchside.core.connection import ConnState
 # speaker starting up, is not a problem)
 AT_ONCE = {"speaker-crashing"}
 
+# After a video app lets go of the speaker, Music Assistant takes 15 to 25 seconds to find
+# it again, or about 50 when the supervisor's watchdog has to announce it a second time.
+# The player being missing for that long is the speaker coming back, not a problem.
+RETURNING = 60.0
+
 
 @dataclass(frozen=True)
 class Problem:
@@ -55,7 +60,15 @@ class ProblemWatch:
     def __init__(self, hold: float = 15.0) -> None:
         self._hold = hold
         self._since: dict[str, float] = {}
+        self._quiet_until: dict[str, float] = {}
+
+    def expect(self, problem_id: str, until: float) -> None:
+        """`problem_id` is expected until `until` (the speaker is on its way back): it is
+        not shown before then, however long it has lasted."""
+        self._quiet_until[problem_id] = until
 
     def update(self, problems: list[Problem], now: float) -> list[Problem]:
         self._since = {p.id: self._since.get(p.id, now) for p in problems}
-        return [p for p in problems if p.id in AT_ONCE or now - self._since[p.id] >= self._hold]
+        self._quiet_until = {k: v for k, v in self._quiet_until.items() if now < v}
+        return [p for p in problems if p.id not in self._quiet_until
+                and (p.id in AT_ONCE or now - self._since[p.id] >= self._hold)]

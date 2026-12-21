@@ -27,7 +27,14 @@ from couchside.core.discovery import choose_server, discover_mass
 from couchside.core.format import art_url, format_time, palette_colour
 from couchside.core.guest_server import GuestServer, lan_ip
 from couchside.core.guests import CODE_TTL, GuestError, GuestRules, GuestSession
-from couchside.core.health import Problem, ProblemWatch, diagnose, speaker_held, supervisor_outdated
+from couchside.core.health import (
+    RETURNING,
+    Problem,
+    ProblemWatch,
+    diagnose,
+    speaker_held,
+    supervisor_outdated,
+)
 from couchside.core.idle_inhibit import IdleInhibitor
 from couchside.core.lyrics import HttpClient, LyricsFetcher, TrackInfo
 from couchside.core.lyrics_text import is_english, romanize
@@ -1818,6 +1825,8 @@ class AppController(QObject):
             self._start_local_sendspin()
         if speaker_held(status) != self._speaker_held:
             self._speaker_held = not self._speaker_held
+            if not self._speaker_held:   # let go: Music Assistant needs a while to find it
+                self._health.expect("player-missing", now + RETURNING)
             self.changed.emit()
         found = diagnose(status=status, running=running, conn=self.conn.state,
                          local_player=self.playback.local_player_found,
