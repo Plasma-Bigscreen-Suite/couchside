@@ -1613,6 +1613,77 @@ async def test_a_stopped_speaker_is_started_and_reported_if_it_stays_down(health
     assert state["starts"] == 2 and ctl.problem == "This TV's speaker isn't running"
 
 
+async def test_a_held_speaker_is_described_and_never_lights_the_warning(health_ctl):
+    ctl, state = health_ctl
+    seen = []
+    ctl.changed.connect(lambda: seen.append(ctl.speakerHeld))
+    state["status"] = {**state["status"], "state": "held", "reason": "stremio"}
+    ctl.playback.local_player_found = False             # MA lost the player: it's off
+    ctl._check_health()
+    assert ctl.speakerHeld is True and seen == [True]
+    assert ctl.statusText == "This TV's speaker is off while a video app is in front"
+    state["now"] += 60                                   # long after a problem would show
+    ctl._check_health()
+    assert ctl.problem == "" and ctl.problems == [] and state["starts"] == 0
+    assert seen == [True]                                # told once
+    state["status"] = {**state["status"], "state": "running", "reason": None}
+    ctl.playback.local_player_found = True
+    ctl._check_health()
+    assert ctl.speakerHeld is False and seen == [True, False] and ctl.statusText == ""
+
+
+async def test_no_warning_while_the_speaker_comes_back_after_a_video_app(health_ctl):
+    ctl, state = health_ctl
+    state["status"] = {**state["status"], "state": "held", "reason": "stremio"}
+    ctl.playback.local_player_found = False
+    ctl._check_health()
+    state["status"] = {**state["status"], "state": "running", "reason": None}
+    for _ in range(11):                                  # the video app closed: 55 s without it
+        state["now"] += 5
+        ctl._check_health()
+        assert ctl.problem == "" and ctl.problems == []
+    ctl.playback.local_player_found = True               # Music Assistant found it again
+    state["now"] += 5
+    ctl._check_health()
+    assert ctl.problem == ""
+
+
+async def test_a_speaker_still_missing_a_minute_after_a_video_app_is_a_problem(health_ctl):
+    ctl, state = health_ctl
+    state["status"] = {**state["status"], "state": "held", "reason": "stremio"}
+    ctl.playback.local_player_found = False
+    ctl._check_health()
+    state["status"] = {**state["status"], "state": "running", "reason": None}
+    ctl._check_health()
+    state["now"] += 59
+    ctl._check_health()
+    assert ctl.problem == ""
+    state["now"] += 2
+    ctl._check_health()
+    assert ctl.problem == "This TV's speaker isn't in Music Assistant"
+
+
+async def test_a_speaker_missing_without_a_video_app_still_warns_after_15_seconds(health_ctl):
+    ctl, state = health_ctl
+    ctl.playback.local_player_found = False
+    ctl._check_health()
+    state["now"] += 16
+    ctl._check_health()
+    assert ctl.problem == "This TV's speaker isn't in Music Assistant"
+
+
+async def test_restarting_a_held_speaker_keeps_it_held(health_ctl):
+    import asyncio
+    ctl, state = health_ctl
+    state["status"] = {**state["status"], "state": "held", "reason": "stremio"}
+    ctl._check_health()
+    ctl.restartSpeaker()                                 # Logs → Restart this TV's speaker
+    await asyncio.sleep(0)
+    assert state["restarts"] == 1
+    ctl._check_health()                                  # the new supervisor found the hold
+    assert ctl.speakerHeld is True and ctl.problem == ""
+
+
 def test_logs_show_the_sendspin_log_tail_and_the_apps_lines(ctl, tmp_path, monkeypatch):
     import logging
 

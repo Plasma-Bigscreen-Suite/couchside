@@ -4,7 +4,9 @@ Started at login by the Background portal (see autostart.py) and by the UI if
 it is not already running. A file lock keeps it single-instance. The daemon's command is
 rebuilt from Settings every couple of seconds: when it changes (player name, audio
 output, delay) the daemon restarts. A control file asks the supervisor to exit (before
-an update relaunches the new version).
+an update relaunches the new version). A hold file, written by another program on the TV
+while a video app is in front, keeps the daemon stopped until it is deleted or expires.
+A watchdog restarts the daemon when Music Assistant stays away from it.
 """
 
 from __future__ import annotations
@@ -105,6 +107,67 @@ def status_path() -> Path:
     return state_dir() / "sendspin.status"
 
 
+def hold_path() -> Path:
+    return state_dir() / "sendspin.hold"
+
+
+MAX_HOLD_AHEAD = 120.0   # seconds: a hold further ahead than this is not believed
+_HOLD_KEYS = {"until", "reason"}
+
+
+def read_hold(path: Path | None = None, now: float | None = None) -> str | None:
+    """The reason the speaker is held off, or None when it is not. Held means the file
+    is a JSON object with exactly `until` (Unix time, a number) and `reason` (1 to 64
+    printable characters), and `until` is in the future but at most MAX_HOLD_AHEAD
+    seconds away. Anything else is not held: a bad or stale file never keeps it off."""
+    try:
+        data = json.loads((path or hold_path()).read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or set(data) != _HOLD_KEYS:
+        return None
+    until, reason = data["until"], data["reason"]
+    if isinstance(until, bool) or not isinstance(until, (int, float)):
+        return None
+    if not isinstance(reason, str) or not 1 <= len(reason) <= 64 or not reason.isprintable():
+        return None
+    now = time.time() if now is None else now
+    return reason if now < until <= now + MAX_HOLD_AHEAD else None
+
+
+def established_on_port(table: str, port: int) -> bool:
+    """Whether a /proc/net/tcp(6) table has an ESTABLISHED socket on local `port`."""
+    for line in table.splitlines()[1:]:
+        fields = line.split()
+        if len(fields) < 4 or fields[3] != "01":
+            continue
+        try:
+            local = int(fields[1].rpartition(":")[2], 16)
+        except ValueError:
+            continue
+        if local == port:
+            return True
+    return False
+
+
+PROC_TCP = (Path("/proc/net/tcp"), Path("/proc/net/tcp6"))
+
+
+def server_connected(port: int, tables: tuple[Path, ...] = PROC_TCP) -> bool | None:
+    """True when something (Music Assistant) is connected to the daemon's port, False
+    when nothing is, None when the tables can't be read (not Linux)."""
+    seen = False
+    for table in tables:
+        try:
+            text = table.read_text()
+        except OSError:
+            continue
+        seen = True
+        if established_on_port(text, port):
+            return True
+    return False if seen else None
+
+
 @functools.lru_cache(maxsize=1)
 def build_id() -> str:
     """Which build of Couchside this is: a hash of its Python files. The app compares it
@@ -119,11 +182,12 @@ def build_id() -> str:
 
 
 def write_status(path: Path, state: str, exit_code: int | None = None, build: str | None = None,
-                 pid: int | None = None, now: float | None = None) -> None:
+                 pid: int | None = None, now: float | None = None, reason: str | None = None) -> None:
     """What the supervisor is doing, for the app: "running", "restarting" (the daemon
-    exited with `exit_code` and starts again after a delay) or "stopped"."""
+    exited with `exit_code` and starts again after a delay), "held" (kept off for
+    `reason`) or "stopped"."""
     data = {"state": state, "exit_code": exit_code, "build": build, "pid": pid,
-            "updated": time.time() if now is None else now}
+            "updated": time.time() if now is None else now, "reason": reason}
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
@@ -188,14 +252,30 @@ def supervise(argv: list[str] | Callable[[], list[str]], log_file: Path, restart
               healthy_after: float = 60.0, poll: float = 2.0,
               control_file: Path | None = None,
               on_state: Callable[[str, int | None], None] | None = None,
-              stop_timeout: float = 10.0) -> int:
+              stop_timeout: float = 10.0,
+              hold: Callable[[], str | None] | None = None,
+              connected: Callable[[], bool | None] | None = None,
+              reconnect_after: float = 60.0, reconnect_max: float = 300.0,
+              reconnect_after_hold: float = 25.0,
+              clock: Callable[[], float] = time.monotonic) -> int:
     """Run the daemon, restarting it after a non-zero exit with a growing delay (reset
     after a run of `healthy_after` seconds). `argv` may be a function: it is called every
     `poll` seconds and the daemon restarts at once when the command changes. Returns on
     clean exit, SIGTERM/SIGINT, or an exit request in `control_file`. `on_state` hears
-    ("running", None) whenever the daemon starts and ("restarting", exit code) after it
-    fails. A daemon that ignores SIGTERM is killed after `stop_timeout` seconds."""
+    ("running", None) whenever the daemon starts, ("restarting", exit code) after it
+    fails and ("held", None) while it is kept off. A daemon that ignores SIGTERM is
+    killed after `stop_timeout` seconds.
+
+    `hold` gives the reason the speaker is held off, or None: while it has one the daemon
+    is stopped and not started; it starts at once when the hold ends. `connected` says
+    whether a server is connected to the daemon (None: can't tell). Once one has been,
+    `reconnect_after` seconds with none restart the daemon (so it is announced again);
+    each such restart doubles the next wait, up to `reconnect_max`, until one connects.
+    A daemon started after a hold gets `reconnect_after_hold` seconds first instead: it
+    said goodbye when it was stopped, so the server comes back only if it notices the new
+    announcement, and when it has not by then it never will."""
     report = on_state or (lambda _state, _rc: None)
+    held = hold or (lambda: None)
     stopping = False
     child: subprocess.Popen | None = None
     make = argv if callable(argv) else (lambda: argv)
@@ -214,17 +294,56 @@ def supervise(argv: list[str] | Callable[[], list[str]], log_file: Path, restart
             child.kill()
             child.wait()
 
+    def note(line: str) -> None:
+        with open(log_file, "a") as out:
+            out.write(f"couchside-sendspin: {line}\n")
+
+    def rebuild(current: list[str]) -> list[str]:
+        try:
+            return make()
+        except Exception as e:  # unreadable settings: keep what runs
+            log.warning("can't rebuild the Sendspin command: %s", e)
+            return current
+
+    def wait_out_hold(reason: str, what: str) -> bool:
+        """Keep the daemon off while held. False: the supervisor should exit."""
+        nonlocal current
+        report("held", None)
+        note(f"speaker held ({reason}), daemon {what}")
+        while True:
+            sleep(poll)
+            if stopping or _exit_requested(control_file):
+                return False
+            current = rebuild(current)  # a settings change waits for the start
+            if held() is None:
+                note("hold ended, starting the daemon")
+                return True
+
     old_term = signal.signal(signal.SIGTERM, on_term)
     old_int = signal.signal(signal.SIGINT, on_term)
     if control_file is not None:
         control_file.unlink(missing_ok=True)  # an old request is not for this run
     delay = restart_delay
     current = make()
+    armed = False                  # a server has been connected at least once
+    quiet_since: float | None = None
+    reconnect_wait = reconnect_after
+    pending: tuple[str, str] | None = None   # held: (reason, what happened to the daemon)
     try:
         while not stopping:
+            if pending is None:
+                reason = held()
+                pending = (reason, "not started") if reason is not None else None
+            if pending is not None:
+                if not wait_out_hold(*pending):
+                    return 0
+                pending = None
+                delay = restart_delay
+                reconnect_wait = min(reconnect_after, reconnect_after_hold)
             prepare_log(log_file, max_log_bytes)
             started = time.monotonic()
-            changed = False
+            again = False
+            quiet_since = None     # time held or stopped doesn't count
             with open(log_file, "a", buffering=1) as out:
                 child = subprocess.Popen(current, stdout=out, stderr=subprocess.STDOUT,
                                          stdin=subprocess.DEVNULL,
@@ -243,18 +362,36 @@ def supervise(argv: list[str] | Callable[[], list[str]], log_file: Path, restart
                         stopping = True
                         stop_child()
                         return 0
-                    try:
-                        wanted = make()
-                    except Exception as e:  # unreadable settings: keep what runs
-                        log.warning("can't rebuild the Sendspin command: %s", e)
-                        continue
+                    wanted = rebuild(current)
                     if wanted != current:
                         out.write("couchside-sendspin: settings changed, restarting the daemon\n")
-                        current, changed = wanted, True
+                        current, again = wanted, True
                         stop_child()
-                        rc = None
                         break
-            if changed:
+                    reason = held()
+                    if reason is not None:
+                        stop_child()
+                        pending = (reason, "stopped")
+                        break
+                    linked = connected() if connected is not None else None
+                    if linked is None:
+                        quiet_since = None
+                    elif linked:
+                        armed, quiet_since, reconnect_wait = True, None, reconnect_after
+                    elif armed:
+                        now = clock()
+                        if quiet_since is None:
+                            quiet_since = now
+                        elif now - quiet_since >= reconnect_wait:
+                            out.write(f"couchside-sendspin: no server for {reconnect_wait:g}s, "
+                                      "restarting the daemon\n")
+                            reconnect_wait = min(reconnect_wait * 2, reconnect_max)
+                            again = True
+                            stop_child()
+                            break
+            if pending is not None:
+                continue
+            if again:
                 delay = restart_delay
                 continue
             if rc == 0 or stopping or _exit_requested(control_file):
@@ -262,11 +399,9 @@ def supervise(argv: list[str] | Callable[[], list[str]], log_file: Path, restart
             if time.monotonic() - started >= healthy_after:
                 delay = restart_delay
             report("restarting", rc)
-            with open(log_file, "a") as out:
-                out.write(f"couchside-sendspin: daemon exited with {rc}, "
-                          f"restarting in {delay:g}s\n")
-            # wait out the delay in short steps: an exit request, a signal or new
-            # settings (e.g. an unplugged device switched back to Default) act at once
+            note(f"daemon exited with {rc}, restarting in {delay:g}s")
+            # wait out the delay in short steps: an exit request, a signal, new settings
+            # (e.g. an unplugged device switched back to Default) or a hold act at once
             remaining = delay
             while remaining > 0 and not stopping:
                 step = min(poll, remaining)
@@ -274,13 +409,14 @@ def supervise(argv: list[str] | Callable[[], list[str]], log_file: Path, restart
                 remaining -= step
                 if _exit_requested(control_file):
                     return 0
-                try:
-                    wanted = make()
-                except Exception:
-                    wanted = current
+                wanted = rebuild(current)
                 if wanted != current:
                     current = wanted
                     delay = restart_delay
+                    break
+                reason = held()
+                if reason is not None:
+                    pending = (reason, "not started")
                     break
             else:
                 delay = min(delay * 2, max_delay) if delay else 0
@@ -301,13 +437,23 @@ def main() -> int:
         sendspin_dir.mkdir(parents=True, exist_ok=True)
         path = log_path()
         prepare_log(path)
+        last_hold: dict[str, str | None] = {"reason": None}
 
         def argv() -> list[str]:
             return build_daemon_argv(load_settings(), sendspin_dir)
 
+        def hold() -> str | None:
+            last_hold["reason"] = read_hold(hold_path())
+            return last_hold["reason"]
+
+        def connected() -> bool | None:
+            return server_connected(load_settings().sendspin_port)
+
         def on_state(state: str, rc: int | None) -> None:
-            write_status(status_path(), state, rc, build=build_id(), pid=os.getpid())
-        return supervise(argv, path, control_file=control_path(), on_state=on_state)
+            write_status(status_path(), state, rc, build=build_id(), pid=os.getpid(),
+                         reason=last_hold["reason"] if state == "held" else None)
+        return supervise(argv, path, control_file=control_path(), on_state=on_state,
+                         hold=hold, connected=connected)
     finally:
         write_status(status_path(), "stopped", build=build_id(), pid=os.getpid())
         lock.close()

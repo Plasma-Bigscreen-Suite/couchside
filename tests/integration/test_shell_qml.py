@@ -421,6 +421,9 @@ async def test_the_guest_qr_sits_bottom_right_on_now_playing_and_up_next_stays_u
     assert right - left > 1500                        # the words keep their width
     go(view, "queue")                                 # elsewhere it stays top-right
     assert box(named(view, "qrCard"))[1] < 100
+    x0, y0, _x1, _y1 = box(named(view, "qrCard"))     # drawn soft white, not glaring white
+    paper = view.grabWindow().pixelColor(int(x0) + 40, int(y0) + 8)
+    assert paper.name() == "#dcd9d2"
     if SHOTS:
         go(view, "now")
         view.grabWindow().save(str(Path(SHOTS) / "now-qr-corner.png"))
@@ -543,6 +546,41 @@ async def test_the_warning_button_opens_the_logs(ui):
         view.grabWindow().save(str(Path(SHOTS) / "logs.png"))
     back(view)
     assert screen(view) == "now"
+    assert problems(messages) == []
+
+
+def texts_on_screen(view):
+    from PySide6.QtQuick import QQuickItem
+    return {item.property("text") for item in view.rootObject().findChildren(QQuickItem)
+            if item.isVisible() and isinstance(item.property("text"), str)}
+
+
+async def test_a_speaker_held_for_a_video_app_is_off_not_wrong(ui, monkeypatch):
+    from couchside.core.connection import ConnState
+    from couchside.sendspin.runner import build_id
+    view, ctl, messages = ui
+    now = {"t": 1000.0}
+    monkeypatch.setattr(ctl, "_sendspin_status",
+                        lambda: {"state": "held", "reason": "stremio", "build": build_id()})
+    monkeypatch.setattr(ctl, "_sendspin_running", lambda: True)
+    monkeypatch.setattr(ctl, "_clock", lambda: now["t"])
+    monkeypatch.setattr(ctl, "_start_local_sendspin", lambda: pytest.fail("started a second supervisor"))
+    ctl.conn.state = ConnState.CONNECTED
+    ctl.playback.local_player_found = False      # Music Assistant lost the player while it's off
+    go(view, "now")
+    for _ in range(3):                           # well past the 15 s a missing player waits
+        ctl._check_health()
+        now["t"] += 30
+    pump(0.2)
+    assert named(view, "problemChip").property("visible") is False
+    assert "This TV's speaker is off while a video app is in front" in texts_on_screen(view)
+    go(view, "logs")
+    pump(0.2)
+    on_screen = texts_on_screen(view)
+    assert "This TV's speaker is off while a video app is in front" in on_screen
+    assert "Something's wrong" not in on_screen
+    if SHOTS:
+        view.grabWindow().save(str(Path(SHOTS) / "logs-held.png"))
     assert problems(messages) == []
 
 

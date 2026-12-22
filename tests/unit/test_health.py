@@ -52,3 +52,29 @@ def test_problems_show_only_once_they_last():
     assert watch.update([], now=11.0) == []              # fixed: gone at once
     assert watch.update(server, now=12.0) == []          # and the clock starts again
     assert ids(watch.update(crash, now=12.0)) == ["speaker-crashing"]   # a crash shows at once
+
+
+def test_an_expected_problem_is_not_shown_until_its_time_is_up():
+    watch = ProblemWatch(hold=10.0)
+    missing = diagnose(**{**OK, "local_player": False})
+    server = diagnose(**{**OK, "conn": ConnState.RECONNECTING})
+    watch.expect("player-missing", until=60.0)
+    assert watch.update(missing, now=0.0) == []
+    assert watch.update(missing, now=59.0) == []          # long past the usual 10 s
+    assert ids(watch.update(missing, now=60.0)) == ["player-missing"]   # still gone: say so
+    watch.expect("player-missing", until=160.0)
+    assert watch.update(missing, now=100.0) == []         # expected again: hidden again
+    assert ids(watch.update(server, now=111.0)) == []     # others keep their own 10 s
+    assert ids(watch.update(server, now=121.0)) == ["server"]
+    assert ids(watch.update(missing, now=161.0)) == []    # it came back in between: starts over
+    assert ids(watch.update(missing, now=171.0)) == ["player-missing"]
+
+
+def test_a_speaker_held_off_for_a_video_app_is_not_a_problem():
+    from couchside.core.health import speaker_held
+    held = {**OK, "status": {"state": "held", "reason": "stremio", "build": "b1"}}
+    assert speaker_held(held["status"]) is True
+    assert speaker_held(OK["status"]) is False and speaker_held(None) is False
+    assert diagnose(**held) == []
+    assert diagnose(**{**held, "local_player": False}) == []      # gone from MA while held: expected
+    assert ids(diagnose(**{**held, "conn": ConnState.NO_SERVER})) == ["server"]   # still a fault
