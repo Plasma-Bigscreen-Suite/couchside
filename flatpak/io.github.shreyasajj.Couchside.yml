@@ -42,6 +42,7 @@ modules:
   # [libraries.bigscreen-ui] in plasma-bigscreen-suite's versions.toml
   # (Plasma-Bigscreen-Suite/plasma-bigscreen-suite#29); keep this equal to it and move both
   # together. LGPL-2.0-or-later; its licence texts are installed with it.
+  # Fetched from KDE's official GitHub mirror: invent.kde.org refuses GitHub's runners (403).
   - name: bigscreen-ui
     buildsystem: cmake-ninja
     config-opts:
@@ -51,7 +52,7 @@ modules:
       - install -Dm644 -t ${FLATPAK_DEST}/share/licenses/${FLATPAK_ID}/bigscreen-ui LICENSES/*.txt
     sources:
       - type: git
-        url: https://invent.kde.org/libraries/bigscreen-ui.git
+        url: https://github.com/KDE/bigscreen-ui.git
         commit: ef7d939b8de6485ae2a64a7bce21182cd7991df6
 
   - name: couchside
