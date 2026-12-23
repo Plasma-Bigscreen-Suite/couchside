@@ -65,9 +65,9 @@ multidict==7.2.1
     # via
     #   aiohttp
     #   yarl
-music-assistant-client==1.8.1
+music-assistant-client==1.10.0
     # via -r requirements.in
-music-assistant-models==1.1.242
+music-assistant-models==1.1.259
     # via music-assistant-client
 noiseprotocol==0.3.1
     # via aiosendspin
@@ -123,7 +123,7 @@ unidecode==1.4.0
     # via mpris-api
 yarl==1.25.1
     # via aiohttp
-zeroconf==0.154.0
+zeroconf==0.154.1
     # via
     #   -r requirements.in
     #   aiosendspin
