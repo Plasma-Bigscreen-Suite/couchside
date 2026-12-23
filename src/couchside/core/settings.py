@@ -44,6 +44,11 @@ class AppSettings:
     autostart_requested: bool = False
     # Not Sendspin's default (8927/8928) so it can't clash with another Sendspin on the host.
     sendspin_port: int = 8937
+    # How the speaker reaches Music Assistant (file-only for now): "auto" dials Music
+    # Assistant's Sendspin server when its address is known and listens (on sendspin_port,
+    # found over mDNS) when it isn't or no server answers; "listen" only ever listens.
+    sendspin_connection: str = "auto"
+    sendspin_server_port: int = 8927           # Music Assistant's Sendspin server (path /sendspin)
     sendspin_audio_device: str | None = None   # None = Sendspin's default output
     sendspin_delay_ms: int = 0
     visualizer_source: str | None = None       # None = what this TV is playing

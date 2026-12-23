@@ -13,8 +13,10 @@ from couchside.core.connection import ConnState
 # speaker starting up, is not a problem)
 AT_ONCE = {"speaker-crashing"}
 
-# After a video app lets go of the speaker, Music Assistant takes 15 to 25 seconds to find
-# it again, or about 50 when the supervisor's watchdog has to announce it a second time.
+# After a video app lets go of the speaker it comes back within a few seconds when it dials
+# Music Assistant itself. When it can't (no address known, or no server answers it for 20
+# seconds and it falls back to listening), Music Assistant takes 15 to 25 seconds more to
+# find it, or about 50 when the supervisor's watchdog has to announce it a second time.
 # The player being missing for that long is the speaker coming back, not a problem.
 RETURNING = 60.0
 
