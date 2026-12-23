@@ -313,3 +313,16 @@ def test_main_runs_a_dialling_daemon(state, tmp_path, monkeypatch):
     args = marker.read_text().split()
     assert args[args.index("--url") + 1] == URL and "--port" not in args
     assert f"couchside-sendspin: dialling {URL}" in runner.log_path().read_text()
+
+
+def test_main_says_stopped_when_it_cant_get_as_far_as_supervising(state, monkeypatch):
+    def full_disk(_path):
+        raise OSError("no space left on device")
+    monkeypatch.setattr(runner, "prepare_log", full_disk)
+    with pytest.raises(OSError, match="no space left"):
+        runner.main()
+    status = read_status()
+    assert (status["state"], status["mode"], status["connected"]) == ("stopped", None, None)
+    lock = runner.acquire_lock(runner.lock_path())       # let go: the next start isn't refused
+    assert lock is not None
+    lock.close()
