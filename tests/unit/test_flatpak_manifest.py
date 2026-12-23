@@ -24,7 +24,7 @@ def modules() -> dict[str, str]:
 def test_bigscreen_ui_is_built_from_the_suites_pin():
     block = modules()["bigscreen-ui"]
     assert "type: git" in block
-    assert "url: https://invent.kde.org/libraries/bigscreen-ui.git" in block
+    assert "url: https://github.com/KDE/bigscreen-ui.git" in block
     assert re.findall(r"commit: (\S+)", block) == [SUITE_PIN]
     assert "branch:" not in block and "tag:" not in block
     assert "buildsystem: cmake-ninja" in block and "-DBUILD_TESTING=OFF" in block
