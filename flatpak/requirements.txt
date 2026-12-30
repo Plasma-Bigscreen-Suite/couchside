@@ -65,9 +65,9 @@ multidict==7.2.1
     # via
     #   aiohttp
     #   yarl
-music-assistant-client==1.10.0
+music-assistant-client==1.11.1
     # via -r requirements.in
-music-assistant-models==1.1.259
+music-assistant-models==1.1.271
     # via music-assistant-client
 noiseprotocol==0.3.1
     # via aiosendspin
@@ -97,7 +97,7 @@ pycparser==3.12
     # via cffi
 pygments==2.21.0
     # via rich
-qasync==0.28.0
+qasync==0.29.1
     # via -r requirements.in
 qrcode==8.2
     # via sendspin
